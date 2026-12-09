@@ -1,6 +1,6 @@
-import { CumulativeStats, Section, SessionRecord } from '../types';
+import { CumulativeStats, DATA_FORMAT_VERSION, Section, SessionRecord } from '../types';
 
-export const DEFAULT_SECTION_PIECE_NAME = 'Transition';
+const DEFAULT_SECTION_PIECE_NAME = 'Transition';
 
 export function normalizePieceName(name?: string): string {
   const trimmed = (name ?? '').trim();
@@ -17,13 +17,53 @@ export function normalizePieceName(name?: string): string {
   return compact;
 }
 
+/** Build a section, omitting `pieceName` when it is empty. */
+export function makeSection(pieceName: string | undefined, playDuration: number, restDuration: number): Section {
+  return {
+    ...(pieceName ? { pieceName } : {}),
+    playDuration,
+    restDuration,
+  };
+}
+
+/**
+ * Convert legacy `intervals[]` + `pairBoundaries[]` data into sections.
+ * Each boundary is the index of the first interval of a section; any interval
+ * that is not a 'play' interval counts as rest.
+ */
+export function sectionsFromLegacyIntervals(intervals: any[] = [], pairBoundaries: number[] = []): Section[] {
+  const bounds = [...pairBoundaries].sort((a, b) => a - b);
+  if (bounds[0] !== 0) bounds.unshift(0);
+
+  const sections: Section[] = [];
+  for (let i = 0; i < bounds.length; i++) {
+    const start = bounds[i];
+    const end = i + 1 < bounds.length ? bounds[i + 1] : intervals.length;
+    if (start >= intervals.length) break;
+
+    let playDuration = 0;
+    let restDuration = 0;
+    let pieceName: string | undefined;
+    for (const interval of intervals.slice(start, end)) {
+      if (interval.type === 'play') {
+        playDuration += interval.duration;
+        if (!pieceName && interval.pieceName) pieceName = interval.pieceName;
+      } else {
+        restDuration += interval.duration;
+      }
+    }
+    sections.push(makeSection(pieceName, Math.round(playDuration), Math.round(restDuration)));
+  }
+  return sections;
+}
+
 function toWholeSeconds(value: unknown): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return 0;
   return Math.max(0, Math.round(num));
 }
 
-export function normalizeSection(section: Section): Section {
+function normalizeSection(section: Section): Section {
   return {
     pieceName: normalizePieceName(section.pieceName),
     playDuration: toWholeSeconds(section.playDuration),
@@ -31,11 +71,11 @@ export function normalizeSection(section: Section): Section {
   };
 }
 
-export function normalizeSections(sections: Section[]): Section[] {
+function normalizeSections(sections: Section[]): Section[] {
   return sections.map(normalizeSection);
 }
 
-export function deriveTotalsFromSections(sections: Section[]): {
+function deriveTotalsFromSections(sections: Section[]): {
   playTime: number;
   restTime: number;
   totalDuration: number;
@@ -67,6 +107,25 @@ export function normalizeSessionRecord(session: SessionRecord): SessionRecord {
   };
 }
 
+/** Create a normalized record (with a fresh id and derived totals) for a finished session. */
+export function createSessionRecord(
+  date: string,
+  sections: Section[],
+  notes = '',
+  id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+): SessionRecord {
+  return normalizeSessionRecord({
+    formatVersion: DATA_FORMAT_VERSION,
+    id,
+    date,
+    totalDuration: 0,
+    playTime: 0,
+    restTime: 0,
+    sections,
+    notes,
+  });
+}
+
 export function rebuildPieceNamesFromSessions(
   sessions: SessionRecord[],
   existingPieceNames: string[] = [],
@@ -86,37 +145,68 @@ export function rebuildPieceNamesFromSessions(
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
-export function recomputeCumulativeStatsFromSessions(sessions: SessionRecord[]): CumulativeStats {
-  const stats: CumulativeStats = {
+export function emptyStats(): CumulativeStats {
+  return {
     allTimeTotalDuration: 0,
     allTimePlayTime: 0,
     allTimeRestTime: 0,
     sessionCount: 0,
     dailyTotals: {},
   };
+}
 
-  for (const session of sessions) {
-    const normalized = normalizeSessionRecord(session);
-    stats.allTimeTotalDuration += normalized.totalDuration;
-    stats.allTimePlayTime += normalized.playTime;
-    stats.allTimeRestTime += normalized.restTime;
-    stats.sessionCount += 1;
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-    const dayKey = normalized.date.slice(0, 10);
-    if (!stats.dailyTotals[dayKey]) {
-      stats.dailyTotals[dayKey] = { totalDuration: 0, playTime: 0 };
-    }
-    stats.dailyTotals[dayKey].totalDuration += normalized.totalDuration;
-    stats.dailyTotals[dayKey].playTime += normalized.playTime;
-  }
+export function isValidCumulativeStats(value: any): value is CumulativeStats {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    isFiniteNumber(value.allTimeTotalDuration) &&
+    isFiniteNumber(value.allTimePlayTime) &&
+    isFiniteNumber(value.allTimeRestTime) &&
+    isFiniteNumber(value.sessionCount) &&
+    value.dailyTotals !== null &&
+    typeof value.dailyTotals === 'object' &&
+    Object.values(value.dailyTotals).every(
+      (d: any) => d !== null && typeof d === 'object' && isFiniteNumber(d.totalDuration) && isFiniteNumber(d.playTime),
+    )
+  );
+}
 
-  // Keep the same retention policy as runtime stats updates.
+/**
+ * Return the stats with one more session added. Daily totals older than 90 days are dropped.
+ * Callers must add each session only once: the stats are a running baseline that is
+ * independent of the sessions currently kept in history.
+ */
+export function addSessionToStats(stats: CumulativeStats, session: SessionRecord): CumulativeStats {
+  const normalized = normalizeSessionRecord(session);
+  const dayKey = normalized.date.slice(0, 10);
+  const day = stats.dailyTotals[dayKey] ?? { totalDuration: 0, playTime: 0 };
+
+  const dailyTotals = {
+    ...stats.dailyTotals,
+    [dayKey]: {
+      totalDuration: day.totalDuration + normalized.totalDuration,
+      playTime: day.playTime + normalized.playTime,
+    },
+  };
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - 90);
   const cutoffKey = cutoff.toISOString().slice(0, 10);
-  for (const key of Object.keys(stats.dailyTotals)) {
-    if (key < cutoffKey) delete stats.dailyTotals[key];
+  for (const key of Object.keys(dailyTotals)) {
+    if (key < cutoffKey) delete dailyTotals[key];
   }
 
-  return stats;
+  return {
+    allTimeTotalDuration: stats.allTimeTotalDuration + normalized.totalDuration,
+    allTimePlayTime: stats.allTimePlayTime + normalized.playTime,
+    allTimeRestTime: stats.allTimeRestTime + normalized.restTime,
+    sessionCount: stats.sessionCount + 1,
+    dailyTotals,
+  };
+}
+
+/** Build stats from scratch for a set of sessions (e.g. a backup file that carries no stats). */
+export function recomputeCumulativeStatsFromSessions(sessions: SessionRecord[]): CumulativeStats {
+  return sessions.reduce(addSessionToStats, emptyStats());
 }

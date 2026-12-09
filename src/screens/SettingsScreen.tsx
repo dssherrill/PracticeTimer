@@ -2,22 +2,25 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, Switch } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { useFocusEffect } from '@react-navigation/native';
-import { useAppColors } from '../theme';
+import { useAppColors, AppColors } from '../theme';
+import MicMeter from '../components/MicMeter';
 import { useSettings } from '../contexts/SettingsContext';
 import { useSession } from '../contexts/SessionContext';
 import { useMicMeter } from '../hooks/useMicMeter';
-import { getCumulativeStats, resetCumulativeStats, getSessions, deleteAllSessions } from '../utils/storage';
+import {
+  getCumulativeStats,
+  resetCumulativeStats,
+  deleteAllSessions,
+  createBackup,
+  replaceAllData,
+  getSessionsBackup,
+  restoreSessionsFromBackup,
+} from '../utils/storage';
 import { formatHuman } from '../utils/format';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File as FSFile, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import type { CumulativeStats } from '../types';
-import {
-  normalizeSessionRecord,
-  rebuildPieceNamesFromSessions,
-  recomputeCumulativeStatsFromSessions,
-} from '../utils/sessionNormalization';
 
 /**
  * Isolated component that owns the useAudioRecorder hook.
@@ -37,6 +40,201 @@ function LocalMicMeter({ onUpdate }: { onUpdate: (level: number, active: boolean
   }, [level, isActive, onUpdate]);
 
   return null;
+}
+
+function errorMessage(e: unknown, fallback: string): string {
+  return e instanceof Error && e.message ? e.message : fallback;
+}
+
+async function exportBackup() {
+  try {
+    const backup = JSON.stringify(await createBackup());
+    const date = new Date().toISOString().slice(0, 10);
+    const file = new FSFile(Paths.cache, `PracticeTimer-backup-${date}.json`);
+    await file.write(backup);
+    await Sharing.shareAsync(file.uri, {
+      mimeType: 'application/json',
+      dialogTitle: 'Save Backup',
+      UTI: 'public.json',
+    });
+  } catch (e) {
+    console.error('Export failed:', e);
+    Alert.alert('Error', errorMessage(e, 'Failed to export backup.'));
+  }
+}
+
+/** Let the user pick a backup file and, after confirmation, replace all data with its contents. */
+async function importBackup(onRestored: () => Promise<void>) {
+  try {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: 'application/json',
+      copyToCacheDirectory: true,
+    });
+    if (result.canceled) return;
+    const asset = result.assets[0];
+    if (!asset) return;
+    const content = await new FSFile(asset.uri).text();
+    let data: any;
+    try {
+      data = JSON.parse(content);
+    } catch {
+      Alert.alert('Error', 'The selected file is not valid JSON.');
+      return;
+    }
+    if (data === null || typeof data !== 'object' || !Array.isArray(data.sessions)) {
+      Alert.alert('Error', 'The file does not contain valid backup data.');
+      return;
+    }
+    const count = data.sessions.length;
+    const exportedAt = data.exportedAt ? new Date(data.exportedAt) : null;
+    const exportedOn =
+      exportedAt && !Number.isNaN(exportedAt.getTime()) ? ` (exported ${exportedAt.toLocaleDateString()})` : '';
+    Alert.alert(
+      'Restore from File',
+      `This backup contains ${count} session(s)${exportedOn}. This will replace your current data.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await replaceAllData(
+                data.sessions,
+                Array.isArray(data.pieceNames) ? data.pieceNames : [],
+                data.cumulativeStats ?? undefined,
+              );
+            } catch (e) {
+              console.error('Restore from file failed:', e);
+              Alert.alert('Error', errorMessage(e, 'Failed to restore from file.'));
+              return;
+            }
+            // The data is already replaced at this point, so a failed refresh is reported separately.
+            let refreshFailed = false;
+            try {
+              await onRestored();
+            } catch (e) {
+              console.error('Failed to refresh statistics after restore:', e);
+              refreshFailed = true;
+            }
+            Alert.alert(
+              'Restored',
+              `${count} session(s) restored from file.` +
+                (refreshFailed ? ' The displayed statistics could not be refreshed; leave and reopen this tab to reload them.' : ''),
+            );
+          },
+        },
+      ],
+    );
+  } catch (e) {
+    console.error('Import failed:', e);
+    Alert.alert('Error', errorMessage(e, 'Failed to import backup.'));
+  }
+}
+
+/** Restore the automatic sessions backup (made before data migrations and crash recovery). */
+async function restoreSessionsBackup() {
+  try {
+    const backup = await getSessionsBackup();
+    if (!backup) {
+      Alert.alert('No Backup', 'No session backup is available.');
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(backup);
+    } catch {
+      Alert.alert('Error', 'Backup data is corrupted and cannot be restored.');
+      return;
+    }
+    if (!Array.isArray(parsed)) {
+      Alert.alert('Error', 'Backup data is not in the expected format.');
+      return;
+    }
+    const count = parsed.length;
+    Alert.alert(
+      'Restore Sessions',
+      `Restore ${count} session(s) from backup? This will replace your current session history.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore',
+          onPress: async () => {
+            try {
+              await restoreSessionsFromBackup(backup);
+              Alert.alert('Restored', `${count} session(s) restored from backup.`);
+            } catch (e) {
+              console.error('Restore from backup failed:', e);
+              Alert.alert('Error', errorMessage(e, 'Failed to restore sessions.'));
+            }
+          },
+        },
+      ],
+    );
+  } catch (e) {
+    console.error('Restore failed:', e);
+    Alert.alert('Error', errorMessage(e, 'Failed to restore sessions.'));
+  }
+}
+
+function confirmDeleteAllHistory() {
+  Alert.alert(
+    'Delete All History',
+    'This will delete all session history. Cumulative statistics will not be affected.',
+    [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete All',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await deleteAllSessions();
+            Alert.alert('Deleted', 'All session history has been deleted.');
+          } catch (e) {
+            console.error('Delete all failed:', e);
+            Alert.alert('Error', errorMessage(e, 'Failed to delete session history.'));
+          }
+        },
+      },
+    ],
+  );
+}
+
+function SettingSlider({
+  value,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (value: number) => void;
+}) {
+  const colors = useAppColors();
+  return (
+    <Slider
+      style={styles.slider}
+      minimumValue={min}
+      maximumValue={max}
+      step={step}
+      value={value}
+      onValueChange={onChange}
+      minimumTrackTintColor={colors.primary}
+      maximumTrackTintColor={colors.border}
+      thumbTintColor={colors.primary}
+    />
+  );
+}
+
+function ActionButton({ label, color, onPress }: { label: string; color: string; onPress: () => void }) {
+  return (
+    <TouchableOpacity style={[styles.actionButton, { borderColor: color }]} onPress={onPress}>
+      <Text style={{ color, fontWeight: '600' }}>{label}</Text>
+    </TouchableOpacity>
+  );
 }
 
 export default function SettingsScreen() {
@@ -141,25 +339,7 @@ export default function SettingsScreen() {
       <Text style={[styles.sectionTitle, { color: colors.text }]}>Sensitivity</Text>
 
       {/* Live mic level bar */}
-      <View style={[styles.meterContainer, { borderColor: colors.border }]}>
-        {/* Level fill */}
-        <View
-          style={[
-            styles.meterFill,
-            {
-              width: `${Math.round(displayLevel * 100)}%`,
-              backgroundColor: displayLevel >= thresholdNorm ? colors.playing : colors.resting,
-            },
-          ]}
-        />
-        {/* Threshold line */}
-        <View
-          style={[
-            styles.thresholdLine,
-            { left: `${Math.round(thresholdNorm * 100)}%`, backgroundColor: colors.danger },
-          ]}
-        />
-      </View>
+      <MicMeter level={displayLevel} threshold={thresholdNorm} style={styles.meter} />
 
       <Text style={[styles.label, { color: colors.textSecondary }]}>
         {displayActive
@@ -172,16 +352,12 @@ export default function SettingsScreen() {
       <Text style={[styles.label, { color: colors.text }]}>
         Threshold: {Math.round(thresholdNorm * 100)}%
       </Text>
-      <Slider
-        style={styles.slider}
-        minimumValue={0.05}
-        maximumValue={0.95}
+      <SettingSlider
+        min={0.05}
+        max={0.95}
         step={0.01}
         value={thresholdNorm}
-        onValueChange={(v) => updateSettings({ sensitivityThreshold: v })}
-        minimumTrackTintColor={colors.primary}
-        maximumTrackTintColor={colors.border}
-        thumbTintColor={colors.primary}
+        onChange={(v) => updateSettings({ sensitivityThreshold: v })}
       />
 
       {/* ── Min Rest Duration ───────────────────────── */}
@@ -191,16 +367,12 @@ export default function SettingsScreen() {
       <Text style={[styles.label, { color: colors.text }]}>
         {settings.minRestDuration} second{settings.minRestDuration !== 1 ? 's' : ''}
       </Text>
-      <Slider
-        style={styles.slider}
-        minimumValue={1}
-        maximumValue={30}
+      <SettingSlider
+        min={1}
+        max={30}
         step={1}
         value={settings.minRestDuration}
-        onValueChange={(v) => updateSettings({ minRestDuration: v })}
-        minimumTrackTintColor={colors.primary}
-        maximumTrackTintColor={colors.border}
-        thumbTintColor={colors.primary}
+        onChange={(v) => updateSettings({ minRestDuration: v })}
       />
       <Text style={[styles.hint, { color: colors.textSecondary }]}>
         Silence shorter than this is counted as continuous playing.
@@ -213,16 +385,12 @@ export default function SettingsScreen() {
       <Text style={[styles.label, { color: colors.text }]}>
         {settings.minPlayDuration} second{settings.minPlayDuration !== 1 ? 's' : ''}
       </Text>
-      <Slider
-        style={styles.slider}
-        minimumValue={1}
-        maximumValue={30}
+      <SettingSlider
+        min={1}
+        max={30}
         step={1}
         value={settings.minPlayDuration}
-        onValueChange={(v) => updateSettings({ minPlayDuration: v })}
-        minimumTrackTintColor={colors.primary}
-        maximumTrackTintColor={colors.border}
-        thumbTintColor={colors.primary}
+        onChange={(v) => updateSettings({ minPlayDuration: v })}
       />
       <Text style={[styles.hint, { color: colors.textSecondary }]}>
         Sound shorter than this is ignored. Filters coughs and page turns.
@@ -255,16 +423,12 @@ export default function SettingsScreen() {
           <Text style={[styles.label, { color: colors.text, marginTop: 16 }]}>
             Strictness: {Math.round(settings.musicDetectionStrictness * 100)}%
           </Text>
-          <Slider
-            style={styles.slider}
-            minimumValue={0}
-            maximumValue={1}
+          <SettingSlider
+            min={0}
+            max={1}
             step={0.05}
             value={settings.musicDetectionStrictness}
-            onValueChange={(v) => updateSettings({ musicDetectionStrictness: v })}
-            minimumTrackTintColor={colors.primary}
-            maximumTrackTintColor={colors.border}
-            thumbTintColor={colors.primary}
+            onChange={(v) => updateSettings({ musicDetectionStrictness: v })}
           />
           <Text style={[styles.hint, { color: colors.textSecondary }]}>
             Low = permissive (more sounds count as music). High = strict (only clear sustained tones).
@@ -298,188 +462,30 @@ export default function SettingsScreen() {
         <Text style={{ color: colors.textSecondary }}>Loading…</Text>
       )}
 
-      <TouchableOpacity
-        style={[styles.resetButton, { borderColor: colors.danger }]}
-        onPress={handleResetStats}
-      >
-        <Text style={{ color: colors.danger, fontWeight: '600' }}>Reset Statistics</Text>
-      </TouchableOpacity>
+      <ActionButton label="Reset Statistics" color={colors.danger} onPress={handleResetStats} />
 
       {/* ── Data Recovery ─────────────────────────── */}
       <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 32 }]}>
         Data Recovery
       </Text>
-      <TouchableOpacity
-        style={[styles.resetButton, { borderColor: colors.primary }]}
-        onPress={async () => {
-          try {
-            const sessions = (await getSessions()).map(normalizeSessionRecord);
-            const stats = recomputeCumulativeStatsFromSessions(sessions);
-            const pieceNames = await AsyncStorage.getItem('@PracticeTimer:pieceNames');
-            const knownNames: string[] = pieceNames ? JSON.parse(pieceNames) : [];
-            const normalizedPieceNames = rebuildPieceNamesFromSessions(sessions, knownNames);
-            const backup = JSON.stringify({
-              sessions,
-              cumulativeStats: stats,
-              pieceNames: normalizedPieceNames,
-              exportedAt: new Date().toISOString(),
-            });
-            const date = new Date().toISOString().slice(0, 10);
-            const fileName = `PracticeTimer-backup-${date}.json`;
-            const file = new FSFile(Paths.cache, fileName);
-            await file.write(backup);
-            await Sharing.shareAsync(file.uri, {
-              mimeType: 'application/json',
-              dialogTitle: 'Save Backup',
-              UTI: 'public.json',
-            });
-          } catch (e: any) {
-            console.error('Export failed:', e);
-            Alert.alert('Error', e?.message ?? 'Failed to export backup.');
-          }
-        }}
-      >
-        <Text style={{ color: colors.primary, fontWeight: '600' }}>Export Backup to File</Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={[styles.resetButton, { borderColor: colors.primary }]}
-        onPress={async () => {
-          try {
-            const result = await DocumentPicker.getDocumentAsync({
-              type: 'application/json',
-              copyToCacheDirectory: true,
-            });
-            if (result.canceled) return;
-            const asset = result.assets[0];
-            if (!asset) return;
-            const pickedFile = new FSFile(asset.uri);
-            const content = await pickedFile.text();
-            let data: any;
-            try {
-              data = JSON.parse(content);
-            } catch {
-              Alert.alert('Error', 'The selected file is not valid JSON.');
-              return;
-            }
-            if (!data.sessions || !Array.isArray(data.sessions)) {
-              Alert.alert('Error', 'The file does not contain valid backup data.');
-              return;
-            }
-            const count = data.sessions.length;
-            Alert.alert(
-              'Restore from File',
-              `This backup contains ${count} session(s)${data.exportedAt ? ` (exported ${new Date(data.exportedAt).toLocaleDateString()})` : ''}. This will replace your current data.`,
-              [
-                { text: 'Cancel', style: 'cancel' },
-                {
-                  text: 'Restore',
-                  style: 'destructive',
-                  onPress: async () => {
-                    const normalizedSessions = data.sessions.map(normalizeSessionRecord);
-                    const normalizedStats = recomputeCumulativeStatsFromSessions(normalizedSessions);
-                    const normalizedNames = rebuildPieceNamesFromSessions(
-                      normalizedSessions,
-                      Array.isArray(data.pieceNames) ? data.pieceNames : [],
-                    );
-
-                    await AsyncStorage.setItem('@PracticeTimer:sessions', JSON.stringify(normalizedSessions));
-                    await AsyncStorage.setItem('@PracticeTimer:cumulativeStats', JSON.stringify(normalizedStats));
-                    await AsyncStorage.setItem('@PracticeTimer:pieceNames', JSON.stringify(normalizedNames));
-
-                    setStats(await getCumulativeStats());
-                    Alert.alert('Restored', `${count} session(s) restored from file.`);
-                  },
-                },
-              ],
-            );
-          } catch (e: any) {
-            console.error('Import failed:', e);
-            Alert.alert('Error', e?.message ?? 'Failed to import backup.');
-          }
-        }}
-      >
-        <Text style={{ color: colors.primary, fontWeight: '600' }}>Restore from File</Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={[styles.resetButton, { borderColor: colors.primary }]}
-        onPress={async () => {
-          try {
-            const backup = await AsyncStorage.getItem('@PracticeTimer:sessionsBackup');
-            if (!backup) {
-              Alert.alert('No Backup', 'No session backup is available.');
-              return;
-            }
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(backup);
-            } catch {
-              Alert.alert('Error', 'Backup data is corrupted and cannot be restored.');
-              return;
-            }
-            if (!Array.isArray(parsed)) {
-              Alert.alert('Error', 'Backup data is not in the expected format.');
-              return;
-            }
-            const count = parsed.length;
-            Alert.alert(
-              'Restore Sessions',
-              `Restore ${count} session(s) from backup? This will replace your current session history.`,
-              [
-                { text: 'Cancel', style: 'cancel' },
-                {
-                  text: 'Restore',
-                  onPress: async () => {
-                    await AsyncStorage.setItem('@PracticeTimer:sessions', backup);
-                    Alert.alert('Restored', `${count} session(s) restored from backup.`);
-                  },
-                },
-              ],
-            );
-          } catch (e: any) {
-            console.error('Restore failed:', e);
-            Alert.alert('Error', e?.message ?? 'Failed to restore sessions.');
-          }
-        }}
-      >
-        <Text style={{ color: colors.primary, fontWeight: '600' }}>Restore Sessions from Backup</Text>
-      </TouchableOpacity>
+      <ActionButton label="Export Backup to File" color={colors.primary} onPress={exportBackup} />
+      <ActionButton
+        label="Restore from File"
+        color={colors.primary}
+        onPress={() => importBackup(async () => setStats(await getCumulativeStats()))}
+      />
+      <ActionButton label="Restore Sessions from Backup" color={colors.primary} onPress={restoreSessionsBackup} />
 
       {/* ── Delete All History ────────────────────── */}
       <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 32 }]}>
         History
       </Text>
-      <TouchableOpacity
-        style={[styles.resetButton, { borderColor: colors.danger }]}
-        onPress={() => {
-          Alert.alert(
-            'Delete All History',
-            'This will delete all session history. Cumulative statistics will not be affected.',
-            [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Delete All',
-                style: 'destructive',
-                onPress: async () => {
-                  try {
-                    await deleteAllSessions();
-                    Alert.alert('Deleted', 'All session history has been deleted.');
-                  } catch (e: any) {
-                    console.error('Delete all failed:', e);
-                    Alert.alert('Error', e?.message ?? 'Failed to delete session history.');
-                  }
-                },
-              },
-            ],
-          );
-        }}
-      >
-        <Text style={{ color: colors.danger, fontWeight: '600' }}>Delete All History</Text>
-      </TouchableOpacity>
+      <ActionButton label="Delete All History" color={colors.danger} onPress={confirmDeleteAllHistory} />
     </ScrollView>
   );
 }
 
-function StatRow({ label, value, colors }: { label: string; value: string; colors: any }) {
+function StatRow({ label, value, colors }: { label: string; value: string; colors: AppColors }) {
   return (
     <View style={styles.statRow}>
       <Text style={[styles.statLabel, { color: colors.textSecondary }]}>{label}</Text>
@@ -501,28 +507,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   slider: { width: '100%', height: 40, marginVertical: 8 },
-  meterContainer: {
-    width: '100%',
-    height: 32,
-    borderRadius: 6,
-    borderWidth: 1,
-    overflow: 'hidden',
-    marginBottom: 8,
-    position: 'relative',
-  },
-  meterFill: {
-    position: 'absolute',
-    left: 0,
-    top: 0,
-    bottom: 0,
-    borderRadius: 5,
-  },
-  thresholdLine: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    width: 2,
-  },
+  meter: { width: '100%', height: 32, borderRadius: 6, marginBottom: 8 },
   statsCard: {
     borderRadius: 8,
     borderWidth: 1,
@@ -537,7 +522,7 @@ const styles = StyleSheet.create({
   statLabel: { fontSize: 14 },
   statValue: { fontSize: 14, fontWeight: '600' },
   statsDivider: { height: 1, marginVertical: 6 },
-  resetButton: {
+  actionButton: {
     borderWidth: 1,
     borderRadius: 8,
     paddingVertical: 10,

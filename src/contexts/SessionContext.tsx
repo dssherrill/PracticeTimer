@@ -16,13 +16,11 @@ import {
 } from 'expo-audio';
 import type { AudioRecorder } from 'expo-audio';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { SessionStatus, Section, SessionRecord, DATA_FORMAT_VERSION } from '../types';
+import { SessionStatus, Section, SessionRecord } from '../types';
 import { useSettings } from './SettingsContext';
-import {
-  normalizeSessionRecord,
-  rebuildPieceNamesFromSessions,
-  recomputeCumulativeStatsFromSessions,
-} from '../utils/sessionNormalization';
+import { createSessionRecord, makeSection } from '../utils/sessionNormalization';
+import { SNAPSHOT_KEY, backupSessions, completePendingWrites, saveSessionRecord } from '../utils/storage';
+import { SNAPSHOT_VERSION, SessionSnapshot, sessionFromSnapshot } from '../utils/snapshot';
 
 // ── Music detection ─────────────────────────────────────────
 // Buffer size: 30 samples × 100ms = 3-second sliding window
@@ -64,29 +62,6 @@ function secsBetween(startMs: number, endMs: number): number {
   return Math.max(0, (endMs - startMs) / 1000);
 }
 
-// ── Storage keys ────────────────────────────────────────────
-const SNAPSHOT_KEY = '@PracticeTimer:sessionSnapshot';
-const SESSIONS_KEY = '@PracticeTimer:sessions';
-const SESSIONS_BACKUP_KEY = '@PracticeTimer:sessionsBackup';
-const STATS_KEY = '@PracticeTimer:cumulativeStats';
-const PIECE_NAMES_KEY = '@PracticeTimer:pieceNames';
-
-// ── Snapshot (for crash recovery) ───────────────────────────
-interface SessionSnapshot {
-  snapshotVersion: number;       // 2
-  sessionStartISO: string;
-  elapsedAtSnapshot: number;
-  playTime: number;
-  restTime: number;
-  sections: Section[];           // completed sections
-  currentSectionPlay: number;
-  currentSectionRest: number;
-  currentPieceName: string;
-  status: SessionStatus;
-  currentIntervalStart: number;  // offset in seconds from session start
-  lastUpdateEpoch: number;
-}
-
 // ── Context value ───────────────────────────────────────────
 interface SessionContextValue {
   status: SessionStatus;
@@ -99,7 +74,6 @@ interface SessionContextValue {
   stop: () => void;
   nextPair: () => void;
   saveSession: (notes: string) => Promise<void>;
-  discardSession: () => void;
   pendingSession: SessionRecord | null;
   updateSectionPieceName: (sectionIndex: number, name: string) => void;
   currentPieceName: string;
@@ -118,7 +92,6 @@ const SessionContext = createContext<SessionContextValue>({
   stop: () => {},
   nextPair: () => {},
   saveSession: async () => {},
-  discardSession: () => {},
   pendingSession: null,
   updateSectionPieceName: () => {},
   currentPieceName: '',
@@ -212,11 +185,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       // Build live sections: completed + current in-progress
       setSections([
         ...sectionsRef.current,
-        {
-          ...(currentPieceNameRef.current ? { pieceName: currentPieceNameRef.current } : {}),
-          playDuration: curSectionPlay,
-          restDuration: curSectionRest,
-        },
+        makeSection(currentPieceNameRef.current, curSectionPlay, curSectionRest),
       ]);
     } else {
       setElapsed(0);
@@ -249,11 +218,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     const play = currentSectionPlayRef.current;
     const rest = currentSectionRestRef.current;
     if (play > 0 || rest > 0) {
-      sectionsRef.current.push({
-        ...(currentPieceNameRef.current ? { pieceName: currentPieceNameRef.current } : {}),
-        playDuration: play,
-        restDuration: rest,
-      });
+      sectionsRef.current.push(makeSection(currentPieceNameRef.current, play, rest));
     }
     currentSectionPlayRef.current = 0;
     currentSectionRestRef.current = 0;
@@ -278,7 +243,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
 
     const snap: SessionSnapshot = {
-      snapshotVersion: 2,
+      snapshotVersion: SNAPSHOT_VERSION,
       sessionStartISO: sessionStartRef.current,
       elapsedAtSnapshot: totalElapsed,
       playTime: snapPlay,
@@ -505,48 +470,18 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
     // Build final session record and persist immediately
     if (sectionsRef.current.some(s => s.playDuration > 0)) {
-      const rawRecord: SessionRecord = {
-        formatVersion: DATA_FORMAT_VERSION,
-        id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-        date: sessionStartRef.current,
-        totalDuration: 0,
-        playTime: 0,
-        restTime: 0,
-        sections: sectionsRef.current,
-        notes: '',
-      };
-      const rec = normalizeSessionRecord(rawRecord);
+      const rec = createSessionRecord(sessionStartRef.current, sectionsRef.current);
 
       // Keep a live pending session so notes/section names can be edited then saved.
       setPendingSession(rec);
 
-      const autoSavePromise = (async () => {
-        try {
-          // Save to sessions list with normalized totals and section names.
-          const existing = await AsyncStorage.getItem(SESSIONS_KEY);
-          const sessions: SessionRecord[] = existing ? JSON.parse(existing) : [];
-          sessions.unshift(rec);
-          const normalizedSessions = sessions.map(normalizeSessionRecord);
-          await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(normalizedSessions));
-
-          // Recompute cumulative stats from corrected sessions.
-          const recomputedStats = recomputeCumulativeStatsFromSessions(normalizedSessions);
-          await AsyncStorage.setItem(STATS_KEY, JSON.stringify(recomputedStats));
-
-          // Add piece names from the current session only; do not re-add names
-          // from historical sessions so that user-deleted names stay deleted.
-          const pieceNamesJson = await AsyncStorage.getItem(PIECE_NAMES_KEY);
-          const knownNames: string[] = pieceNamesJson ? JSON.parse(pieceNamesJson) : [];
-          const normalizedNames = rebuildPieceNamesFromSessions([rec], knownNames);
-          await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(normalizedNames));
-        } catch (e) {
-          console.error('Failed to auto-save session:', e);
-          Alert.alert(
-            'Session Save Failed',
-            'The session could not be saved automatically. Please try saving again.'
-          );
-        }
-      })();
+      const autoSavePromise = saveSessionRecord(rec).catch((e) => {
+        console.error('Failed to auto-save session:', e);
+        Alert.alert(
+          'Session Save Failed',
+          'The session could not be saved automatically. Please try saving again.'
+        );
+      });
 
       pendingAutoSavePromiseRef.current = autoSavePromise;
       autoSavePromise.finally(() => {
@@ -563,49 +498,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   // ── SAVE SESSION ──
   const saveSession = useCallback(async (notes: string) => {
     if (!pendingSession) return;
-    if (pendingAutoSavePromiseRef.current) {
-      try {
-        await pendingAutoSavePromiseRef.current;
-      } catch {
-        // Auto-save error is already surfaced to the user.
-      }
-    }
-
-    const session = normalizeSessionRecord({ ...pendingSession, notes });
+    // Wait for the automatic save (which reports its own errors) so the two writes can't interleave.
+    await pendingAutoSavePromiseRef.current;
 
     try {
-      // Update existing saved session by ID; if missing, insert as fallback.
-      const existing = await AsyncStorage.getItem(SESSIONS_KEY);
-      const sessions: SessionRecord[] = existing ? JSON.parse(existing) : [];
-      const idx = sessions.findIndex((s) => s.id === session.id);
-      if (idx >= 0) {
-        sessions[idx] = session;
-      } else {
-        sessions.unshift(session);
-      }
-      const normalizedSessions = sessions.map(normalizeSessionRecord);
-      await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(normalizedSessions));
-
-      // Recompute stats and piece names from corrected sessions.
-      const recomputedStats = recomputeCumulativeStatsFromSessions(normalizedSessions);
-      await AsyncStorage.setItem(STATS_KEY, JSON.stringify(recomputedStats));
-
-      const pieceNamesJson = await AsyncStorage.getItem(PIECE_NAMES_KEY);
-      const knownNames: string[] = pieceNamesJson ? JSON.parse(pieceNamesJson) : [];
-      const normalizedNames = rebuildPieceNamesFromSessions([session], knownNames);
-      await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(normalizedNames));
-
+      await saveSessionRecord({ ...pendingSession, notes });
       setPendingSession(null);
     } catch (e) {
       console.error('Failed to save session changes:', e);
       Alert.alert('Save Failed', 'Could not save session changes. Please try again.');
     }
   }, [pendingSession]);
-
-  // ── DISCARD ──
-  const discardSession = useCallback(() => {
-    setPendingSession(null);
-  }, []);
 
   // ── UPDATE PIECE NAME ON SECTION (pending session) ──
   const updateSectionPieceName = useCallback((sectionIndex: number, name: string) => {
@@ -617,32 +520,23 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  // ── UPDATE LIVE SECTION PIECE NAME (any section during live session) ──
-  const updateLiveSectionPieceName = useCallback((sectionIndex: number, name: string) => {
-    const trimmed = name || '';
-    const completed = sectionsRef.current;
-
-    if (sectionIndex < completed.length) {
-      // Update a completed section
-      completed[sectionIndex] = { ...completed[sectionIndex], pieceName: trimmed || undefined };
-    }
-
-    // If editing the current (last) section, update the ref
-    if (sectionIndex >= completed.length) {
-      currentPieceNameRef.current = trimmed;
-      setCurrentPieceNameState(trimmed);
-    }
-
-    syncState();
-  }, [syncState]);
-
   // ── UPDATE CURRENT PIECE NAME (live session) ──
   const updateCurrentPieceName = useCallback((name: string) => {
-    const trimmed = name || '';
-    currentPieceNameRef.current = trimmed;
-    setCurrentPieceNameState(trimmed);
+    currentPieceNameRef.current = name;
+    setCurrentPieceNameState(name);
     syncState();
   }, [syncState]);
+
+  // ── UPDATE LIVE SECTION PIECE NAME (any section during live session) ──
+  const updateLiveSectionPieceName = useCallback((sectionIndex: number, name: string) => {
+    const completed = sectionsRef.current;
+    if (sectionIndex < completed.length) {
+      completed[sectionIndex] = { ...completed[sectionIndex], pieceName: name || undefined };
+      syncState();
+    } else {
+      updateCurrentPieceName(name);
+    }
+  }, [syncState, updateCurrentPieceName]);
 
   // ── APP STATE HANDLING (background/termination save) ──
   useEffect(() => {
@@ -666,106 +560,32 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   // ── CRASH RECOVERY: check for orphaned snapshot on mount ──
   useEffect(() => {
     (async () => {
+      try {
+        await completePendingWrites();
+      } catch (e) {
+        console.error('Failed to finish an interrupted storage write:', e);
+        return;
+      }
       const snapJson = await AsyncStorage.getItem(SNAPSHOT_KEY);
       if (!snapJson) return;
+      let session: SessionRecord | null;
       try {
-        const snap: any = JSON.parse(snapJson);
-        // Back up existing sessions before modifying
-        const existingJson = await AsyncStorage.getItem(SESSIONS_KEY);
-        if (existingJson) {
-          await AsyncStorage.setItem(SESSIONS_BACKUP_KEY, existingJson);
+        session = sessionFromSnapshot(JSON.parse(snapJson));
+      } catch {
+        // Unreadable snapshot: nothing can be recovered, so discard it.
+        await AsyncStorage.removeItem(SNAPSHOT_KEY);
+        return;
+      }
+      try {
+        if (session) {
+          await backupSessions();
+          await saveSessionRecord(session);
         }
-
-        let recoveredSections: Section[];
-        let finalPlayTime: number;
-        let finalRestTime: number;
-        let finalElapsed: number;
-
-        if (snap.snapshotVersion >= 2) {
-          // New format snapshot
-          recoveredSections = [...(snap.sections || [])];
-          const curPlay = Math.round(snap.currentSectionPlay || 0);
-          const curRest = Math.round(snap.currentSectionRest || 0);
-          if (curPlay > 0 || curRest > 0) {
-            recoveredSections.push({
-              ...(snap.currentPieceName ? { pieceName: snap.currentPieceName } : {}),
-              playDuration: curPlay,
-              restDuration: curRest,
-            });
-          }
-          finalPlayTime = Math.round(snap.playTime || 0);
-          finalRestTime = Math.round(snap.restTime || 0);
-          finalElapsed = Math.round(snap.elapsedAtSnapshot || 0);
-        } else {
-          // Legacy format snapshot (intervals + pairBoundaries)
-          const intervals: any[] = (snap.intervals || []).map((iv: any) =>
-            iv.type === 'pause' ? { ...iv, type: 'rest' } : iv
-          );
-          const bounds: number[] = snap.pairBoundaries?.length
-            ? [...snap.pairBoundaries].sort((a: number, b: number) => a - b)
-            : [0];
-          if (bounds[0] !== 0) bounds.unshift(0);
-
-          recoveredSections = [];
-          for (let i = 0; i < bounds.length; i++) {
-            const start = bounds[i];
-            const end = i + 1 < bounds.length ? bounds[i + 1] : intervals.length;
-            if (start >= intervals.length) break;
-            let playDuration = 0;
-            let restDuration = 0;
-            let pieceName: string | undefined;
-            for (let j = start; j < end; j++) {
-              const iv = intervals[j];
-              if (iv.type === 'play') {
-                playDuration += iv.duration;
-                if (!pieceName && iv.pieceName) pieceName = iv.pieceName;
-              } else {
-                restDuration += iv.duration;
-              }
-            }
-            recoveredSections.push({
-              ...(pieceName ? { pieceName } : {}),
-              playDuration: Math.round(playDuration),
-              restDuration: Math.round(restDuration),
-            });
-          }
-          finalPlayTime = Math.round(snap.playTime || 0);
-          finalRestTime = Math.round(snap.restTime || 0);
-          finalElapsed = Math.round(snap.elapsedAtSnapshot || 0);
-          if ((snap as any).pauseTime) {
-            finalRestTime += Math.round((snap as any).pauseTime);
-            finalElapsed += Math.round((snap as any).pauseTime);
-          }
-        }
-
-        if (recoveredSections.some(s => s.playDuration > 0)) {
-          const rawSession: SessionRecord = {
-            formatVersion: DATA_FORMAT_VERSION,
-            id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-            date: snap.sessionStartISO,
-            totalDuration: finalElapsed,
-            playTime: finalPlayTime,
-            restTime: finalRestTime,
-            sections: recoveredSections,
-            notes: '(auto-saved — app was terminated)',
-          };
-          const session = normalizeSessionRecord(rawSession);
-
-          const existing = await AsyncStorage.getItem(SESSIONS_KEY);
-          const sessions: SessionRecord[] = existing ? JSON.parse(existing) : [];
-          sessions.unshift(session);
-          const normalizedSessions = sessions.map(normalizeSessionRecord);
-          await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(normalizedSessions));
-
-          const recomputedStats = recomputeCumulativeStatsFromSessions(normalizedSessions);
-          await AsyncStorage.setItem(STATS_KEY, JSON.stringify(recomputedStats));
-
-          const pieceNamesJson = await AsyncStorage.getItem(PIECE_NAMES_KEY);
-          const knownNames: string[] = pieceNamesJson ? JSON.parse(pieceNamesJson) : [];
-          const normalizedNames = rebuildPieceNamesFromSessions([session], knownNames);
-          await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(normalizedNames));
-        }
-      } catch {}
+      } catch (e) {
+        // Keep the snapshot so recovery is retried on the next launch.
+        console.error('Failed to recover session snapshot:', e);
+        return;
+      }
       await AsyncStorage.removeItem(SNAPSHOT_KEY);
     })();
   }, []);
@@ -783,7 +603,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         stop: stopSession,
         nextPair,
         saveSession,
-        discardSession,
         pendingSession,
         updateSectionPieceName,
         currentPieceName,

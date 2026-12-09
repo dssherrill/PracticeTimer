@@ -10,6 +10,7 @@ import { useAppColors } from '../../theme';
 import { SessionRecord } from '../../types';
 import { getSessions } from '../../utils/storage';
 import { formatHMS } from '../../utils/format';
+import { formatDateKey, startOfWeek } from '../../utils/dates';
 
 // ── Types ───────────────────────────────────────────────────
 
@@ -39,15 +40,14 @@ interface WeekSection {
 
 // ── Attribution logic ───────────────────────────────────────
 
-function attributeSession(session: SessionRecord): PieceSummary[] {
+/** Total play/rest time per piece name, sorted by name. */
+function summarizeByPiece(entries: Iterable<Pick<PieceSummary, 'pieceName' | 'playTime' | 'restTime'>>): PieceSummary[] {
   const map = new Map<string, { playTime: number; restTime: number }>();
-
-  for (const sec of session.sections) {
-    const name = sec.pieceName || '(unnamed)';
-    const entry = map.get(name) || { playTime: 0, restTime: 0 };
-    entry.playTime += sec.playDuration;
-    entry.restTime += sec.restDuration;
-    map.set(name, entry);
+  for (const { pieceName, playTime, restTime } of entries) {
+    const entry = map.get(pieceName) || { playTime: 0, restTime: 0 };
+    entry.playTime += playTime;
+    entry.restTime += restTime;
+    map.set(pieceName, entry);
   }
 
   return Array.from(map.entries())
@@ -60,55 +60,29 @@ function attributeSession(session: SessionRecord): PieceSummary[] {
     .sort((a, b) => a.pieceName.localeCompare(b.pieceName));
 }
 
-function mergePieceSummaries(lists: PieceSummary[][]): PieceSummary[] {
-  const map = new Map<string, { playTime: number; restTime: number }>();
-  for (const list of lists) {
-    for (const ps of list) {
-      const entry = map.get(ps.pieceName) || { playTime: 0, restTime: 0 };
-      entry.playTime += ps.playTime;
-      entry.restTime += ps.restTime;
-      map.set(ps.pieceName, entry);
-    }
-  }
-  return Array.from(map.entries())
-    .map(([pieceName, { playTime, restTime }]) => ({
-      pieceName,
-      playTime,
-      restTime,
-      totalTime: playTime + restTime,
-    }))
-    .sort((a, b) => a.pieceName.localeCompare(b.pieceName));
+function sectionPieceEntries(session: SessionRecord) {
+  return session.sections.map((sec) => ({
+    pieceName: sec.pieceName || '(unnamed)',
+    playTime: sec.playDuration,
+    restTime: sec.restDuration,
+  }));
 }
 
 // ── Build sections ──────────────────────────────────────────
 
-function getISOWeekLabel(date: Date): string {
-  // Get Monday of the week
-  const d = new Date(date);
-  const day = d.getDay();
-  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-  const monday = new Date(d.setDate(diff));
-  const sunday = new Date(monday);
+function getWeekLabel(weekStart: Date): string {
+  const sunday = new Date(weekStart);
   sunday.setDate(sunday.getDate() + 6);
   const fmt = (dt: Date) =>
     dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  return `Week of ${fmt(monday)} – ${fmt(sunday)}`;
-}
-
-function getWeekKey(date: Date): string {
-  const d = new Date(date);
-  const day = d.getDay();
-  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-  d.setDate(diff);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `Week of ${fmt(weekStart)} – ${fmt(sunday)}`;
 }
 
 function buildSections(sessions: SessionRecord[]): WeekSection[] {
   // Group sessions by day
   const dayMap = new Map<string, SessionRecord[]>();
   for (const s of sessions) {
-    const d = new Date(s.date);
-    const dayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const dayKey = formatDateKey(new Date(s.date));
     const arr = dayMap.get(dayKey) || [];
     arr.push(s);
     dayMap.set(dayKey, arr);
@@ -117,8 +91,7 @@ function buildSections(sessions: SessionRecord[]): WeekSection[] {
   // Build day data
   const days: DayData[] = [];
   for (const [dayKey, daySessions] of dayMap) {
-    const pieceLists = daySessions.map((s) => attributeSession(s));
-    const pieces = mergePieceSummaries(pieceLists);
+    const pieces = summarizeByPiece(daySessions.flatMap(sectionPieceEntries));
     const dayPlayTime = pieces.reduce((sum, p) => sum + p.playTime, 0);
     const dayRestTime = pieces.reduce((sum, p) => sum + p.restTime, 0);
     const d = new Date(dayKey + 'T00:00:00');
@@ -143,13 +116,13 @@ function buildSections(sessions: SessionRecord[]): WeekSection[] {
   const weekMap = new Map<string, DayData[]>();
   const weekLabels = new Map<string, string>();
   for (const day of days) {
-    const date = new Date(day.dateKey + 'T00:00:00');
-    const wk = getWeekKey(date);
+    const weekStart = startOfWeek(new Date(day.dateKey + 'T00:00:00'));
+    const wk = formatDateKey(weekStart);
     const arr = weekMap.get(wk) || [];
     arr.push(day);
     weekMap.set(wk, arr);
     if (!weekLabels.has(wk)) {
-      weekLabels.set(wk, getISOWeekLabel(date));
+      weekLabels.set(wk, getWeekLabel(weekStart));
     }
   }
 
