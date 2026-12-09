@@ -7,6 +7,7 @@ import React, {
   useEffect,
 } from 'react';
 import { AppState, AppStateStatus, Alert } from 'react-native';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import {
   useAudioRecorder,
   RecordingPresets,
@@ -26,6 +27,8 @@ import {
 // ── Music detection ─────────────────────────────────────────
 // Buffer size: 30 samples × 100ms = 3-second sliding window
 const MUSIC_DETECT_BUFFER_SIZE = 30;
+const DEFAULT_INITIAL_PIECE_NAME = 'Warm Up';
+const KEEP_AWAKE_TAG = 'practice-session';
 
 /**
  * Score how "music-like" the recent amplitude envelope is.
@@ -151,6 +154,13 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   // ── refs (mutable, no re-render) ──
   const statusRef = useRef<SessionStatus>('idle');
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Serializes keep-awake calls so a release always runs after a pending acquire.
+  const keepAwakeChainRef = useRef<Promise<void>>(Promise.resolve());
+  const setKeepAwake = useCallback((enabled: boolean) => {
+    keepAwakeChainRef.current = keepAwakeChainRef.current
+      .then(() => (enabled ? activateKeepAwakeAsync(KEEP_AWAKE_TAG) : deactivateKeepAwake(KEEP_AWAKE_TAG)))
+      .catch(() => {}); // keep-awake is best-effort; unsupported platforms must not break sessions
+  }, []);
   const sessionStartRef = useRef<string>('');
   const sectionsRef = useRef<Section[]>([]);
   const currentSectionPlayRef = useRef(0);
@@ -308,14 +318,15 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       isMeteringEnabled: true,
     });
     rec.record();
+    setKeepAwake(true);
 
     // Reset state
     sessionStartRef.current = new Date().toISOString();
     sectionsRef.current = [];
     currentSectionPlayRef.current = 0;
     currentSectionRestRef.current = 0;
-    currentPieceNameRef.current = '';
-    setCurrentPieceNameState('');
+    currentPieceNameRef.current = DEFAULT_INITIAL_PIECE_NAME;
+    setCurrentPieceNameState(DEFAULT_INITIAL_PIECE_NAME);
     amplitudeBufferRef.current = [];
     hasPlayRef.current = false;
 
@@ -432,7 +443,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       Alert.alert('Start Failed', 'Could not start the session. Please try again.');
       return false;
     }
-  }, [syncState, finishInterval, writeSnapshot]);
+  }, [syncState, finishInterval, writeSnapshot, setKeepAwake]);
 
   // ── NEXT PAIR ──
   const nextPair = useCallback(() => {
@@ -477,6 +488,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // Stop mic
     try { recorderRef.current?.stop(); } catch {}
     setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+    setKeepAwake(false);
 
     // Finalize current interval
     const curStatus = statusRef.current;
@@ -521,10 +533,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           const recomputedStats = recomputeCumulativeStatsFromSessions(normalizedSessions);
           await AsyncStorage.setItem(STATS_KEY, JSON.stringify(recomputedStats));
 
-          // Rebuild and normalize piece names from sessions + existing names.
+          // Add piece names from the current session only; do not re-add names
+          // from historical sessions so that user-deleted names stay deleted.
           const pieceNamesJson = await AsyncStorage.getItem(PIECE_NAMES_KEY);
           const knownNames: string[] = pieceNamesJson ? JSON.parse(pieceNamesJson) : [];
-          const normalizedNames = rebuildPieceNamesFromSessions(normalizedSessions, knownNames);
+          const normalizedNames = rebuildPieceNamesFromSessions([rec], knownNames);
           await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(normalizedNames));
         } catch (e) {
           console.error('Failed to auto-save session:', e);
@@ -545,7 +558,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
     syncState();
     AsyncStorage.removeItem(SNAPSHOT_KEY);
-  }, [finishInterval, finalizeCurrentSection, syncState]);
+  }, [finishInterval, finalizeCurrentSection, syncState, setKeepAwake]);
 
   // ── SAVE SESSION ──
   const saveSession = useCallback(async (notes: string) => {
@@ -579,7 +592,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
       const pieceNamesJson = await AsyncStorage.getItem(PIECE_NAMES_KEY);
       const knownNames: string[] = pieceNamesJson ? JSON.parse(pieceNamesJson) : [];
-      const normalizedNames = rebuildPieceNamesFromSessions(normalizedSessions, knownNames);
+      const normalizedNames = rebuildPieceNamesFromSessions([session], knownNames);
       await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(normalizedNames));
 
       setPendingSession(null);
@@ -638,11 +651,17 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (statusRef.current !== 'idle') {
           writeSnapshot();
         }
+      } else if (nextState === 'active') {
+        // Clear stale mic buffer so old samples don't skew music detection
+        // after the screen unlocks, and force an immediate display refresh.
+        amplitudeBufferRef.current = [];
+        silenceStartEpochRef.current = null;
+        syncState();
       }
     };
     const sub = AppState.addEventListener('change', handler);
     return () => sub.remove();
-  }, [writeSnapshot]);
+  }, [writeSnapshot, syncState]);
 
   // ── CRASH RECOVERY: check for orphaned snapshot on mount ──
   useEffect(() => {
@@ -743,7 +762,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
           const pieceNamesJson = await AsyncStorage.getItem(PIECE_NAMES_KEY);
           const knownNames: string[] = pieceNamesJson ? JSON.parse(pieceNamesJson) : [];
-          const normalizedNames = rebuildPieceNamesFromSessions(normalizedSessions, knownNames);
+          const normalizedNames = rebuildPieceNamesFromSessions([session], knownNames);
           await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(normalizedNames));
         }
       } catch {}

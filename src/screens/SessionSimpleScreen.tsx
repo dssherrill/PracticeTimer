@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -43,6 +43,8 @@ export default function SessionSimpleScreen() {
   const [editPieceText, setEditPieceText] = useState('');
   const [knownPieces, setKnownPieces] = useState<string[]>([]);
   const [isLiveEdit, setIsLiveEdit] = useState(false);
+  const [isBootstrappingSession, setIsBootstrappingSession] = useState(true);
+  const autoStartAttemptedRef = useRef(false);
 
   const isRunning = status !== 'idle' && !pendingSession;
 
@@ -57,6 +59,26 @@ export default function SessionSimpleScreen() {
       getPieceNames().then(setKnownPieces);
     }
   }, [pendingSession]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const autoStart = async () => {
+      if (!autoStartAttemptedRef.current && status === 'idle' && !pendingSession) {
+        autoStartAttemptedRef.current = true;
+        await start();
+      }
+      if (!cancelled) {
+        setIsBootstrappingSession(false);
+      }
+    };
+
+    autoStart();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [status, pendingSession, start]);
 
   // Filter known pieces by what the user is typing
   const filteredPieces = useMemo(() => {
@@ -128,6 +150,10 @@ export default function SessionSimpleScreen() {
   const pendingPlay = pendingSession?.playTime ?? 0;
   const pendingRest = pendingSession?.restTime ?? 0;
   const pendingPlayPct = pendingTotal > 0 ? Math.round((pendingPlay / pendingTotal) * 100) : 0;
+  const currentLiveSection = sections[sections.length - 1];
+  const liveSectionNumber = Math.max(1, sections.length);
+  const livePlayDuration = currentLiveSection?.playDuration ?? 0;
+  const liveRestDuration = currentLiveSection?.restDuration ?? 0;
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -171,13 +197,13 @@ export default function SessionSimpleScreen() {
       )}
 
       {/* Current section info */}
-      {isRunning && sections.length > 0 && (
+      {isRunning && (
         <TouchableOpacity onPress={handleOpenLivePairEdit} style={styles.pairLabelTouchable}>
           <Text style={[styles.pairLabel, { color: colors.textSecondary }]}>
-            Section {sections.length}
+            Section {liveSectionNumber}
             {currentPieceName ? ` — ${currentPieceName}` : ''}
-            {'\n'}Play: {formatHMS(sections[sections.length - 1].playDuration)}
-            {' / '}Rest: {formatHMS(sections[sections.length - 1].restDuration)}
+            {'\n'}Play: {formatHMS(livePlayDuration)}
+            {' / '}Rest: {formatHMS(liveRestDuration)}
           </Text>
           <Text style={[styles.pairEditHint, { color: colors.primary }]}>
             {currentPieceName ? 'edit piece name' : 'tap to name piece…'}
@@ -186,16 +212,18 @@ export default function SessionSimpleScreen() {
       )}
 
       {/* Start / Stop */}
-      <TouchableOpacity
-        style={[
-          styles.mainButton,
-          { backgroundColor: isRunning ? colors.danger : colors.playing },
-        ]}
-        onPress={handleStartStop}
-        disabled={!!pendingSession}
-      >
-        <Text style={styles.mainButtonText}>{isRunning ? 'STOP' : 'START'}</Text>
-      </TouchableOpacity>
+      {(!isBootstrappingSession || isRunning || !!pendingSession) && (
+        <TouchableOpacity
+          style={[
+            styles.mainButton,
+            { backgroundColor: isRunning ? colors.danger : colors.playing },
+          ]}
+          onPress={handleStartStop}
+          disabled={!!pendingSession}
+        >
+          <Text style={styles.mainButtonText}>{isRunning ? 'STOP' : 'START'}</Text>
+        </TouchableOpacity>
+      )}
 
       {/* Next Section */}
       {isRunning && (
