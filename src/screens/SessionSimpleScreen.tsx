@@ -12,6 +12,7 @@ import {
   Alert,
 } from 'react-native';
 import { useAppColors } from '../theme';
+import TransportControls from '../components/TransportControls';
 import { useSession } from '../contexts/SessionContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { formatHMS } from '../utils/format';
@@ -211,30 +212,14 @@ export default function SessionSimpleScreen() {
         </TouchableOpacity>
       )}
 
-      {/* Start / Stop */}
+      {/* Transport controls: Stop / Next (or Start when idle) */}
       {(!isBootstrappingSession || isRunning || !!pendingSession) && (
-        <TouchableOpacity
-          style={[
-            styles.mainButton,
-            { backgroundColor: isRunning ? colors.danger : colors.playing },
-          ]}
-          onPress={handleStartStop}
-          disabled={!!pendingSession}
-        >
-          <Text style={styles.mainButtonText}>{isRunning ? 'STOP' : 'START'}</Text>
-        </TouchableOpacity>
-      )}
-
-      {/* Next Section */}
-      {isRunning && (
-        <View style={styles.actionRow}>
-          <TouchableOpacity
-            style={[styles.secondaryButton, { borderColor: colors.primary }]}
-            onPress={() => { nextPair(); openPieceNameModal(); }}
-          >
-            <Text style={[styles.secondaryButtonText, { color: colors.text }]}>NEXT</Text>
-          </TouchableOpacity>
-        </View>
+        <TransportControls
+          isRunning={isRunning}
+          startDisabled={!!pendingSession}
+          onStartStop={handleStartStop}
+          onNext={() => { nextPair(); openPieceNameModal(); }}
+        />
       )}
 
       {/* ── Session Summary Modal ──────────────────── */}
@@ -392,7 +377,7 @@ export default function SessionSimpleScreen() {
                       ]);
                     }}
                   >
-                    <Text style={{ color: colors.text, fontSize: 14 }}>{name}</Text>
+                    <Text style={{ color: colors.text, fontSize: 16 }}>{name}</Text>
                   </TouchableOpacity>
                 ))}
               </ScrollView>
@@ -435,26 +420,9 @@ const styles = StyleSheet.create({
   thresholdLine: { position: 'absolute', top: 0, bottom: 0, width: 2 },
   statsRow: { flexDirection: 'row', gap: 24, marginBottom: 12 },
   statText: { fontSize: 16, fontWeight: '500', fontVariant: ['tabular-nums'] },
-  pairLabel: { fontSize: 13, fontVariant: ['tabular-nums'], textAlign: 'center' },
+  pairLabel: { fontSize: 16, fontVariant: ['tabular-nums'], textAlign: 'center' },
   pairLabelTouchable: { alignItems: 'center', marginBottom: 32 },
-  pairEditHint: { fontSize: 12, marginTop: 4 },
-  mainButton: {
-    width: 160,
-    height: 160,
-    borderRadius: 80,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  mainButtonText: { color: '#fff', fontSize: 24, fontWeight: '700', letterSpacing: 2 },
-  actionRow: { flexDirection: 'row', gap: 16 },
-  secondaryButton: {
-    paddingHorizontal: 32,
-    paddingVertical: 14,
-    borderRadius: 8,
-    borderWidth: 2,
-  },
-  secondaryButtonText: { fontSize: 16, fontWeight: '600', letterSpacing: 1 },
+  pairEditHint: { fontSize: 14, marginTop: 4 },
   modalOverlay: { flex: 1, justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)' },
   modalContent: { margin: 24, borderRadius: 16, padding: 24, maxHeight: '80%' },
   modalTitle: { fontSize: 22, fontWeight: '700', marginBottom: 20, textAlign: 'center' },
@@ -471,7 +439,7 @@ const styles = StyleSheet.create({
     padding: 12,
     marginTop: 16,
     minHeight: 60,
-    fontSize: 14,
+    fontSize: 16,
     textAlignVertical: 'top',
   },
   pieceInputRow: { position: 'relative', justifyContent: 'center' },
@@ -499,8 +467,8 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     gap: 10,
   },
-  pieceRowTime: { fontSize: 12, fontVariant: ['tabular-nums'] },
-  pieceRowName: { fontSize: 13, flex: 1 },
+  pieceRowTime: { fontSize: 15, fontVariant: ['tabular-nums'] },
+  pieceRowName: { fontSize: 15, flex: 1 },
   piecePickerItem: {
     paddingVertical: 10,
     paddingHorizontal: 12,

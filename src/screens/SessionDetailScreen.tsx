@@ -13,6 +13,7 @@ import {
   Alert,
 } from 'react-native';
 import { useAppColors } from '../theme';
+import TransportControls from '../components/TransportControls';
 import { useSession } from '../contexts/SessionContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { formatHMS } from '../utils/format';
@@ -211,25 +212,14 @@ export default function SessionDetailScreen() {
 
       {/* Buttons */}
       <View style={styles.buttonsRow}>
-        <TouchableOpacity
-          style={[
-            styles.btn,
-            { backgroundColor: isRunning ? colors.danger : colors.playing },
-          ]}
-          onPress={handleStartStop}
-          disabled={!!pendingSession}
-        >
-          <Text style={styles.btnText}>{isRunning ? 'STOP' : 'START'}</Text>
-        </TouchableOpacity>
-
-        {isRunning && (
-            <TouchableOpacity
-              style={[styles.btn, { backgroundColor: colors.primary }]}
-              onPress={handleNext}
-            >
-              <Text style={styles.btnText}>NEXT</Text>
-            </TouchableOpacity>
-        )}
+        <TransportControls
+          isRunning={isRunning}
+          startDisabled={!!pendingSession}
+          onStartStop={handleStartStop}
+          onNext={handleNext}
+          buttonSize={64}
+          gap={40}
+        />
       </View>
 
       {/* ── Piece Name Edit Modal ──────────────────── */}
@@ -362,12 +352,9 @@ const styles = StyleSheet.create({
   buttonsRow: {
     flexDirection: 'row',
     justifyContent: 'center',
-    gap: 16,
     paddingVertical: 16,
     paddingHorizontal: 24,
   },
-  btn: { paddingHorizontal: 28, paddingVertical: 14, borderRadius: 8 },
-  btnText: { color: '#fff', fontSize: 16, fontWeight: '700', letterSpacing: 1 },
   modalOverlay: { flex: 1, justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)' },
   modalContent: { margin: 24, borderRadius: 16, padding: 24, maxHeight: '70%' },
   modalTitle: { fontSize: 18, fontWeight: '700', marginBottom: 12 },
