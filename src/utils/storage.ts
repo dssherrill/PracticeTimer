@@ -4,11 +4,11 @@ import {
   addSessionToStats,
   emptyStats,
   isValidCumulativeStats,
+  isValidSection,
   normalizePieceName,
   normalizeSessionRecord,
   rebuildPieceNamesFromSessions,
   recomputeCumulativeStatsFromSessions,
-  sectionsFromLegacyIntervals,
 } from './sessionNormalization';
 
 export const SNAPSHOT_KEY = '@PracticeTimer:sessionSnapshot';
@@ -51,37 +51,13 @@ export async function completePendingWrites(): Promise<void> {
   await AsyncStorage.removeItem(PENDING_WRITES_KEY);
 }
 
-// ── Migration ───────────────────────────────────────────────
-
-/**
- * Bring a stored session up to the current format. Legacy sessions (intervals/pairBoundaries)
- * are converted to sections; anything that already has sections is only normalized and
- * stamped with the current version, so it is never mistaken for a legacy session.
- */
-function migrateSession(raw: any): SessionRecord {
-  if (raw.formatVersion >= DATA_FORMAT_VERSION || Array.isArray(raw.sections)) {
-    const formatVersion = raw.formatVersion >= DATA_FORMAT_VERSION ? raw.formatVersion : DATA_FORMAT_VERSION;
-    return normalizeSessionRecord({ ...raw, formatVersion } as SessionRecord);
-  }
-
-  return normalizeSessionRecord({
-    formatVersion: DATA_FORMAT_VERSION,
-    id: raw.id,
-    date: raw.date,
-    // Totals are derived from the sections by normalizeSessionRecord.
-    totalDuration: 0,
-    playTime: 0,
-    restTime: 0,
-    sections: sectionsFromLegacyIntervals(raw.intervals, raw.pairBoundaries),
-    notes: raw.notes ?? '',
-  });
-}
-
 // ── Sessions ────────────────────────────────────────────────
 
-/** True if any stored session lacks a format version or predates the current one. */
-function needsMigration(raw: any[]): boolean {
-  return raw.some((s) => !s.formatVersion || s.formatVersion < DATA_FORMAT_VERSION);
+function normalizeStoredSessions(raw: unknown[]): SessionRecord[] {
+  if (!raw.every(isValidSessionRecord)) {
+    throw new Error('Sessions contain an unsupported or invalid session record.');
+  }
+  return raw.map(normalizeSessionRecord);
 }
 
 export async function getSessions(): Promise<SessionRecord[]> {
@@ -101,15 +77,7 @@ export async function getSessions(): Promise<SessionRecord[]> {
     return [];
   }
 
-  // Migrate if any session lacks formatVersion
-  const sessions = raw.map(migrateSession);
-  if (needsMigration(raw)) {
-    // Back up before overwriting
-    await AsyncStorage.setItem(SESSIONS_BACKUP_KEY, json);
-    await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
-  }
-
-  return sessions;
+  return normalizeStoredSessions(raw);
 }
 
 /**
@@ -126,12 +94,11 @@ export async function getSessions(): Promise<SessionRecord[]> {
 export async function saveSessionRecord(session: SessionRecord): Promise<void> {
   await completePendingWrites();
   const json = await AsyncStorage.getItem(SESSIONS_KEY);
-  const existing: any[] = json ? JSON.parse(json) : [];
-  if (json && needsMigration(existing)) {
-    // Back up before the migrated data overwrites the original
-    await AsyncStorage.setItem(SESSIONS_BACKUP_KEY, json);
+  const existing: unknown = json ? JSON.parse(json) : [];
+  if (!Array.isArray(existing)) {
+    throw new Error('Sessions data is not an array.');
   }
-  const sessions = existing.map(migrateSession);
+  const sessions = normalizeStoredSessions(existing);
 
   const normalized = normalizeSessionRecord(session);
   const idx = sessions.findIndex((s) => s.id === normalized.id);
@@ -164,6 +131,9 @@ export async function getSessionsBackup(): Promise<string | null> {
 }
 
 export async function restoreSessionsFromBackup(backupJson: string): Promise<void> {
+  const sessions: unknown = JSON.parse(backupJson);
+  if (!Array.isArray(sessions)) throw new Error('Backup sessions data is not an array.');
+  normalizeStoredSessions(sessions);
   await AsyncStorage.setItem(SESSIONS_KEY, backupJson);
 }
 
@@ -205,15 +175,22 @@ export async function createBackup(): Promise<BackupData> {
   };
 }
 
-function isValidSessionRecord(value: any): boolean {
+function isValidSessionRecord(value: unknown): value is SessionRecord {
+  if (value === null || typeof value !== 'object') return false;
+  const session = value as Partial<SessionRecord>;
   return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof value.id === 'string' &&
-    typeof value.date === 'string' &&
-    !Number.isNaN(Date.parse(value.date)) &&
-    Array.isArray(value.sections) &&
-    value.sections.every((s: any) => s !== null && typeof s === 'object')
+    typeof session.formatVersion === 'number' &&
+    Number.isFinite(session.formatVersion) &&
+    session.formatVersion >= DATA_FORMAT_VERSION &&
+    typeof session.id === 'string' &&
+    typeof session.date === 'string' &&
+    !Number.isNaN(Date.parse(session.date)) &&
+    typeof session.totalDuration === 'number' &&
+    typeof session.playTime === 'number' &&
+    typeof session.restTime === 'number' &&
+    typeof session.notes === 'string' &&
+    Array.isArray(session.sections) &&
+    session.sections.every(isValidSection)
   );
 }
 
@@ -243,7 +220,7 @@ export async function replaceAllData(
   if (cumulativeStats !== undefined && !isValidCumulativeStats(cumulativeStats)) {
     throw new Error('The backup contains invalid cumulative statistics.');
   }
-  const sessions = rawSessions.map(migrateSession);
+  const sessions = rawSessions.map(normalizeSessionRecord);
   const stats = cumulativeStats ?? recomputeCumulativeStatsFromSessions(sessions);
   const names = rebuildPieceNamesFromSessions([], pieceNames);
 

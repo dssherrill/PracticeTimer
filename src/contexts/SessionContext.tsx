@@ -571,9 +571,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       let session: SessionRecord | null;
       try {
         session = sessionFromSnapshot(JSON.parse(snapJson));
-      } catch {
-        // Unreadable snapshot: nothing can be recovered, so discard it.
-        await AsyncStorage.removeItem(SNAPSHOT_KEY);
+      } catch (e) {
+        console.error('Failed to read session snapshot; retaining it:', e);
         return;
       }
       try {

@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { DATA_FORMAT_VERSION } from '../../types';
 import { createSessionRecord, emptyStats } from '../sessionNormalization';
 import {
   backupSessions,
@@ -60,41 +59,23 @@ describe('session storage', () => {
     expect(await AsyncStorage.getItem(PENDING)).toBeNull();
   });
 
-  it('migrates legacy and section-based sessions while preserving the original backup', async () => {
-    const raw = JSON.stringify([
-      {
-        id: 'legacy', date, notes: 'old', intervals: [
-          { type: 'play', duration: 10, pieceName: 'kopprasch 2' },
-          { type: 'rest', duration: 3 },
-          { type: 'play', duration: 4 },
-        ], pairBoundaries: [2],
-      },
-      { id: 'sections', date, sections: [{ pieceName: 'schantl 1', playDuration: 5, restDuration: 1 }] },
-    ]);
-    await AsyncStorage.setItem(SESSIONS, raw);
-    const sessions = await getSessions();
-    expect(sessions[0]).toMatchObject({
-      formatVersion: DATA_FORMAT_VERSION, id: 'legacy', notes: 'old', playTime: 14, restTime: 3, totalDuration: 17,
-      sections: [
-        { pieceName: 'Kopprasch 02', playDuration: 10, restDuration: 3 },
-        { pieceName: 'Transition', playDuration: 4, restDuration: 0 },
-      ],
-    });
-    expect(sessions[1]).toMatchObject({
-      formatVersion: DATA_FORMAT_VERSION,
-      sections: [{ pieceName: 'Schantl 01', playDuration: 5, restDuration: 1 }],
-    });
-    expect(await getSessionsBackup()).toBe(raw);
-    expect(JSON.parse((await AsyncStorage.getItem(SESSIONS))!)).toEqual(sessions);
-  });
-
-  it('backs up legacy data when saving and leaves malformed data untouched on failure', async () => {
+  it('rejects legacy sessions without overwriting stored data on read or save', async () => {
     const raw = JSON.stringify([{ id: 'old', date, intervals: [{ type: 'play', duration: 2 }] }]);
     await AsyncStorage.setItem(SESSIONS, raw);
-    await saveSessionRecord(session('new'));
-    expect(await getSessionsBackup()).toBe(raw);
-    expect((await getSessions()).map((s) => s.id)).toEqual(['new', 'old']);
+    await expect(getSessions()).rejects.toThrow('unsupported or invalid session');
+    await expect(saveSessionRecord(session('new'))).rejects.toThrow('unsupported or invalid session');
+    expect(await AsyncStorage.getItem(SESSIONS)).toBe(raw);
+    expect(await AsyncStorage.getItem(STATS)).toBeNull();
+    expect(await AsyncStorage.getItem(NAMES)).toBeNull();
+  });
 
+  it('rejects unstamped section records instead of converting them', async () => {
+    const { formatVersion, ...unstamped } = session('old');
+    await AsyncStorage.setItem(SESSIONS, JSON.stringify([unstamped]));
+    await expect(getSessions()).rejects.toThrow('unsupported or invalid session');
+  });
+
+  it('leaves malformed data untouched when saving fails', async () => {
     await AsyncStorage.setItem(SESSIONS, '{bad');
     const stats = await AsyncStorage.getItem(STATS);
     await expect(saveSessionRecord(session('another'))).rejects.toThrow();
@@ -145,6 +126,9 @@ describe('backup and restore', () => {
     await expect(replaceAllData([session('valid')], [5])).rejects.toThrow('invalid piece name');
     await expect(replaceAllData([session('valid')], [], { ...emptyStats(), dailyTotals: null }))
       .rejects.toThrow('invalid cumulative statistics');
+    const legacy = [{ id: 'old', date, intervals: [{ type: 'play', duration: 2 }] }];
+    await expect(replaceAllData(legacy, [])).rejects.toThrow('invalid session');
+    await expect(restoreSessionsFromBackup(JSON.stringify(legacy))).rejects.toThrow('unsupported or invalid session');
     expect(await AsyncStorage.multiGet([SESSIONS, STATS, NAMES, PENDING])).toEqual(before);
   });
 });

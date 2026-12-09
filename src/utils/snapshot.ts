@@ -1,5 +1,5 @@
 import { Section, SessionRecord, SessionStatus } from '../types';
-import { createSessionRecord, makeSection, sectionsFromLegacyIntervals } from './sessionNormalization';
+import { createSessionRecord, isValidSection, makeSection } from './sessionNormalization';
 
 export const SNAPSHOT_VERSION = 2;
 
@@ -20,28 +20,26 @@ export interface SessionSnapshot {
 }
 
 /**
- * Rebuild a session from an orphaned snapshot (current or legacy format).
+ * Rebuild a session from an orphaned current-format snapshot.
  * Returns null when nothing was played, so there is nothing worth recovering.
  */
-export function sessionFromSnapshot(snap: any): SessionRecord | null {
-  let sections: Section[];
-
-  if (snap.snapshotVersion >= SNAPSHOT_VERSION) {
-    sections = [...(snap.sections || [])];
-    const currentPlay = Math.round(snap.currentSectionPlay || 0);
-    const currentRest = Math.round(snap.currentSectionRest || 0);
-    if (currentPlay > 0 || currentRest > 0) {
-      sections.push(makeSection(snap.currentPieceName, currentPlay, currentRest));
-    }
-  } else {
-    // The legacy writer kept only finished intervals in `intervals`; the interval in
-    // progress (if any) is implied by the status and how far into the session it started.
-    const intervals = [...(snap.intervals || [])];
-    const activeSeconds = Math.round((snap.elapsedAtSnapshot || 0) - (snap.currentIntervalStart || 0));
-    if ((snap.status === 'playing' || snap.status === 'resting') && activeSeconds > 0) {
-      intervals.push({ type: snap.status === 'playing' ? 'play' : 'rest', duration: activeSeconds });
-    }
-    sections = sectionsFromLegacyIntervals(intervals, snap.pairBoundaries);
+export function sessionFromSnapshot(value: unknown): SessionRecord | null {
+  if (!value || typeof value !== 'object') throw new Error('Unsupported or invalid session snapshot.');
+  const snap = value as Partial<SessionSnapshot>;
+  if (typeof snap.snapshotVersion !== 'number' || !Number.isFinite(snap.snapshotVersion) ||
+      snap.snapshotVersion < SNAPSHOT_VERSION ||
+      !Array.isArray(snap.sections) || !snap.sections.every(isValidSection) ||
+      typeof snap.sessionStartISO !== 'string' || Number.isNaN(Date.parse(snap.sessionStartISO)) ||
+      typeof snap.currentPieceName !== 'string' ||
+      typeof snap.currentSectionPlay !== 'number' || !Number.isFinite(snap.currentSectionPlay) ||
+      typeof snap.currentSectionRest !== 'number' || !Number.isFinite(snap.currentSectionRest)) {
+    throw new Error('Unsupported or invalid session snapshot.');
+  }
+  const sections: Section[] = [...snap.sections];
+  const currentPlay = Math.round(snap.currentSectionPlay);
+  const currentRest = Math.round(snap.currentSectionRest);
+  if (currentPlay > 0 || currentRest > 0) {
+    sections.push(makeSection(snap.currentPieceName, currentPlay, currentRest));
   }
 
   if (!sections.some((s) => s.playDuration > 0)) return null;

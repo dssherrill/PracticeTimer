@@ -132,7 +132,7 @@ async function importBackup(onRestored: () => Promise<void>) {
   }
 }
 
-/** Restore the automatic sessions backup (made before data migrations and crash recovery). */
+/** Restore the automatic sessions backup made before crash recovery. */
 async function restoreSessionsBackup() {
   try {
     const backup = await getSessionsBackup();
