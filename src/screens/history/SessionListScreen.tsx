@@ -12,7 +12,8 @@ import { useFocusEffect, useNavigation, useRoute } from '@react-navigation/nativ
 import { useAppColors } from '../../theme';
 import { SessionRecord } from '../../types';
 import { getSessions, deleteSession } from '../../utils/storage';
-import { formatHMS } from '../../utils/format';
+import { formatHMS, playPercent } from '../../utils/format';
+import { formatDateKey } from '../../utils/dates';
 
 export default function SessionListScreen() {
   const colors = useAppColors();
@@ -29,11 +30,7 @@ export default function SessionListScreen() {
         const scrollToDate = route.params?.scrollToDate as string | undefined;
         if (scrollToDate && loaded.length > 0) {
           // Find first session matching the target date (local YYYY-MM-DD)
-          const idx = loaded.findIndex((s) => {
-            const d = new Date(s.date);
-            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-            return key === scrollToDate;
-          });
+          const idx = loaded.findIndex((s) => formatDateKey(new Date(s.date)) === scrollToDate);
           if (idx >= 0) {
             // Delay to let the list render first
             setTimeout(() => {
@@ -78,10 +75,7 @@ export default function SessionListScreen() {
 
   const renderSession = ({ item }: { item: SessionRecord }) => {
     let rowRef: Swipeable | null = null;
-    const ratio =
-      item.playTime + item.restTime > 0
-        ? Math.round((item.playTime / (item.playTime + item.restTime)) * 100)
-        : 0;
+    const ratio = playPercent(item.playTime, item.restTime);
 
     return (
       <Swipeable

@@ -6,7 +6,7 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import SessionSimpleScreen from './src/screens/SessionSimpleScreen';
-import SessionDetailScreen from './src/screens/SessionDetailScreen';
+import LiveSessionDetailScreen from './src/screens/LiveSessionDetailScreen';
 import HistoryScreen from './src/screens/HistoryScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import { useAppColors } from './src/theme';
@@ -19,29 +19,18 @@ export default function App() {
   const scheme = useColorScheme();
   const colors = useAppColors();
 
-  const navTheme = scheme === 'dark'
-    ? {
-        ...DarkTheme,
-        colors: {
-          ...DarkTheme.colors,
-          background: colors.background,
-          card: colors.tabBar,
-          border: colors.tabBarBorder,
-          primary: colors.tabBarActive,
-          text: colors.text,
-        },
-      }
-    : {
-        ...DefaultTheme,
-        colors: {
-          ...DefaultTheme.colors,
-          background: colors.background,
-          card: colors.tabBar,
-          border: colors.tabBarBorder,
-          primary: colors.tabBarActive,
-          text: colors.text,
-        },
-      };
+  const baseTheme = scheme === 'dark' ? DarkTheme : DefaultTheme;
+  const navTheme = {
+    ...baseTheme,
+    colors: {
+      ...baseTheme.colors,
+      background: colors.background,
+      card: colors.tabBar,
+      border: colors.tabBarBorder,
+      primary: colors.tabBarActive,
+      text: colors.text,
+    },
+  };
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -66,7 +55,7 @@ export default function App() {
               />
               <Tab.Screen
                 name="SessionDetail"
-                component={SessionDetailScreen}
+                component={LiveSessionDetailScreen}
                 options={{
                   title: 'Detail',
                   tabBarIcon: ({ color, size }) => <Text style={{ fontSize: size, color }}>☰</Text>,

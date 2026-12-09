@@ -11,13 +11,9 @@ import { useAppColors } from '../../theme';
 import { SessionRecord } from '../../types';
 import { getSessions } from '../../utils/storage';
 import { formatHuman } from '../../utils/format';
+import { formatDateKey, mondayBasedDay } from '../../utils/dates';
 
 // ── helpers ──────────────────────────────────────────────────
-
-/** Monday = 0 … Sunday = 6 */
-function mondayBasedDay(date: Date): number {
-  return (date.getDay() + 6) % 7;
-}
 
 function isSameDay(a: Date, b: Date) {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
@@ -34,18 +30,10 @@ const DAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 function buildDailyMap(sessions: SessionRecord[]): Map<string, number> {
   const map = new Map<string, number>();
   for (const s of sessions) {
-    const key = dateKey(new Date(s.date));
+    const key = formatDateKey(new Date(s.date));
     map.set(key, (map.get(key) ?? 0) + s.totalDuration);
   }
   return map;
-}
-
-/** Pad YYYY-MM-DD from a Date. */
-function dateKey(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
 }
 
 interface CalendarRow {
@@ -148,7 +136,7 @@ export default function CalendarScreen() {
               if (!day) {
                 return <View key={i} style={styles.dayCell} />;
               }
-              const key = dateKey(day);
+              const key = formatDateKey(day);
               const playSeconds = dailyMap.get(key) ?? 0;
               const opacity = practiceOpacity(playSeconds);
               const isToday = isSameDay(day, today);

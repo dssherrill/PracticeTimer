@@ -13,10 +13,19 @@ import {
 } from 'react-native';
 import { useAppColors } from '../theme';
 import TransportControls from '../components/TransportControls';
+import MicMeter from '../components/MicMeter';
+import PieceNameModal from '../components/PieceNameModal';
 import { useSession } from '../contexts/SessionContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { formatHMS } from '../utils/format';
-import { getPieceNames, addPieceName, removePieceName } from '../utils/storage';
+import { useStatusDisplay } from '../hooks/useStatusDisplay';
+import { formatHMS, playPercent } from '../utils/format';
+
+/** The piece name being edited: the live section, or a section of the just-finished session. */
+interface PieceEdit {
+  live: boolean;
+  index: number;
+  initialValue: string;
+}
 
 export default function SessionSimpleScreen() {
   const colors = useAppColors();
@@ -40,14 +49,12 @@ export default function SessionSimpleScreen() {
   } = useSession();
 
   const [notes, setNotes] = useState('');
-  const [editingPairIdx, setEditingPairIdx] = useState<number | null>(null);
-  const [editPieceText, setEditPieceText] = useState('');
-  const [knownPieces, setKnownPieces] = useState<string[]>([]);
-  const [isLiveEdit, setIsLiveEdit] = useState(false);
+  const [pieceEdit, setPieceEdit] = useState<PieceEdit | null>(null);
   const [isBootstrappingSession, setIsBootstrappingSession] = useState(true);
   const autoStartAttemptedRef = useRef(false);
 
   const isRunning = status !== 'idle' && !pendingSession;
+  const { label: statusLabel, color: statusColor } = useStatusDisplay(status);
 
   const pendingSections = useMemo(
     () => pendingSession?.sections ?? [],
@@ -57,7 +64,6 @@ export default function SessionSimpleScreen() {
   useEffect(() => {
     if (pendingSession) {
       setNotes(pendingSession.notes || '');
-      getPieceNames().then(setKnownPieces);
     }
   }, [pendingSession]);
 
@@ -81,26 +87,8 @@ export default function SessionSimpleScreen() {
     };
   }, [status, pendingSession, start]);
 
-  // Filter known pieces by what the user is typing
-  const filteredPieces = useMemo(() => {
-    const query = editPieceText.trim().toLowerCase();
-    if (!query) return knownPieces;
-    return knownPieces.filter((name) => name.toLowerCase().includes(query));
-  }, [editPieceText, knownPieces]);
-
-  // Status label + color
-  let statusLabel = 'READY';
-  let statusColor = colors.textSecondary;
-  if (status === 'waiting') { statusLabel = 'LISTENING…'; statusColor = colors.textSecondary; }
-  else if (status === 'playing') { statusLabel = 'PLAYING'; statusColor = colors.playing; }
-  else if (status === 'resting') { statusLabel = 'RESTING'; statusColor = colors.resting; }
-
-  const openPieceNameModal = () => {
-    setEditPieceText('');
-    setEditingPairIdx(0);
-    setIsLiveEdit(true);
-    getPieceNames().then(setKnownPieces);
-  };
+  /** Prompt for the name of the section that has just begun. */
+  const promptNewSectionName = () => setPieceEdit({ live: true, index: 0, initialValue: '' });
 
   const handleStartStop = async () => {
     if (isRunning) {
@@ -110,7 +98,7 @@ export default function SessionSimpleScreen() {
       ]);
     } else if (!pendingSession) {
       const started = await start();
-      if (started) openPieceNameModal();
+      if (started) promptNewSectionName();
     }
   };
 
@@ -119,38 +107,26 @@ export default function SessionSimpleScreen() {
   };
 
   const handleOpenPendingPairEdit = (pairIdx: number) => {
-    setEditingPairIdx(pairIdx);
-    setEditPieceText(pendingSections[pairIdx]?.pieceName || '');
-    setIsLiveEdit(false);
+    setPieceEdit({ live: false, index: pairIdx, initialValue: pendingSections[pairIdx]?.pieceName || '' });
   };
 
   const handleOpenLivePairEdit = () => {
-    setEditPieceText(currentPieceName);
-    setEditingPairIdx(0);
-    setIsLiveEdit(true);
-    getPieceNames().then(setKnownPieces);
+    setPieceEdit({ live: true, index: 0, initialValue: currentPieceName });
   };
 
-  const handleSavePieceName = async () => {
-    if (editingPairIdx === null) return;
-    const trimmed = editPieceText.trim();
-    if (isLiveEdit) {
-      updateCurrentPieceName(trimmed);
+  const handleSavePieceName = (name: string) => {
+    if (!pieceEdit) return;
+    if (pieceEdit.live) {
+      updateCurrentPieceName(name);
     } else {
-      updateSectionPieceName(editingPairIdx, trimmed);
+      updateSectionPieceName(pieceEdit.index, name);
     }
-    if (trimmed) {
-      await addPieceName(trimmed);
-      setKnownPieces(await getPieceNames());
-    }
-    setEditingPairIdx(null);
-    setIsLiveEdit(false);
+    setPieceEdit(null);
   };
 
   const pendingTotal = pendingSession?.totalDuration ?? 0;
   const pendingPlay = pendingSession?.playTime ?? 0;
   const pendingRest = pendingSession?.restTime ?? 0;
-  const pendingPlayPct = pendingTotal > 0 ? Math.round((pendingPlay / pendingTotal) * 100) : 0;
   const currentLiveSection = sections[sections.length - 1];
   const liveSectionNumber = Math.max(1, sections.length);
   const livePlayDuration = currentLiveSection?.playDuration ?? 0;
@@ -165,25 +141,7 @@ export default function SessionSimpleScreen() {
       <Text style={[styles.timer, { color: colors.text }]}>{formatHMS(elapsed)}</Text>
 
       {/* Mic level bar */}
-      {isRunning && (
-        <View style={[styles.meterContainer, { borderColor: colors.border }]}>
-          <View
-            style={[
-              styles.meterFill,
-              {
-                width: `${Math.round(micLevel * 100)}%`,
-                backgroundColor: micLevel >= thresholdNorm ? colors.playing : colors.resting,
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.thresholdLine,
-              { left: `${Math.round(Math.max(0, Math.min(1, thresholdNorm)) * 100)}%`, backgroundColor: colors.danger },
-            ]}
-          />
-        </View>
-      )}
+      {isRunning && <MicMeter level={micLevel} threshold={thresholdNorm} style={styles.meter} />}
 
       {/* Play / Rest summary */}
       {isRunning && (
@@ -218,7 +176,7 @@ export default function SessionSimpleScreen() {
           isRunning={isRunning}
           startDisabled={!!pendingSession}
           onStartStop={handleStartStop}
-          onNext={() => { nextPair(); openPieceNameModal(); }}
+          onNext={() => { nextPair(); promptNewSectionName(); }}
         />
       )}
 
@@ -252,7 +210,9 @@ export default function SessionSimpleScreen() {
               </View>
               <View style={styles.summaryRow}>
                 <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>Play %</Text>
-                <Text style={[styles.summaryValue, { color: colors.text }]}>{pendingPlayPct}%</Text>
+                <Text style={[styles.summaryValue, { color: colors.text }]}>
+                  {playPercent(pendingPlay, pendingRest)}%
+                </Text>
               </View>
               <View style={styles.summaryRow}>
                 <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>Sections</Text>
@@ -317,88 +277,12 @@ export default function SessionSimpleScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* ── Piece Name Edit Modal ──────────────────── */}
-      <Modal visible={editingPairIdx !== null} transparent animationType="fade">
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.modalOverlay}
-        >
-          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Piece Name</Text>
-            <View style={styles.pieceInputRow}>
-              <TextInput
-                style={[
-                  styles.notesInput,
-                  styles.pieceInputField,
-                  { color: colors.text, borderColor: colors.border, backgroundColor: colors.background, minHeight: 44 },
-                ]}
-                value={editPieceText}
-                onChangeText={setEditPieceText}
-                placeholder="Enter piece name"
-                placeholderTextColor={colors.textSecondary}
-                autoFocus
-              />
-              {editPieceText.length > 0 && (
-                <TouchableOpacity
-                  style={styles.pieceClearBtn}
-                  onPress={() => setEditPieceText('')}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <View style={styles.pieceClearCircle}>
-                    <Text style={styles.pieceClearX}>✕</Text>
-                  </View>
-                </TouchableOpacity>
-              )}
-            </View>
-            {filteredPieces.length > 0 && (
-              <ScrollView style={{ maxHeight: 150, marginTop: 8 }} keyboardShouldPersistTaps="handled">
-                {filteredPieces.map((name) => (
-                  <TouchableOpacity
-                    key={name}
-                    style={[styles.piecePickerItem, { borderBottomColor: colors.border, backgroundColor: editPieceText === name ? colors.primary + '30' : 'transparent' }]}
-                    onPress={() => setEditPieceText(name)}
-                    onLongPress={() => {
-                      Alert.alert('Delete Piece', `Remove "${name}" from saved pieces?`, [
-                        { text: 'Cancel', style: 'cancel' },
-                        {
-                          text: 'Delete',
-                          style: 'destructive',
-                          onPress: async () => {
-                            try {
-                              await removePieceName(name);
-                              setKnownPieces(await getPieceNames());
-                              if (editPieceText === name) setEditPieceText('');
-                            } catch (e: any) {
-                              console.error('Failed to delete piece name:', e);
-                              Alert.alert('Error', e?.message ?? 'Failed to delete piece name.');
-                            }
-                          },
-                        },
-                      ]);
-                    }}
-                  >
-                    <Text style={{ color: colors.text, fontSize: 16 }}>{name}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            )}
-            <View style={styles.modalButtons}>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: colors.playing }]}
-                onPress={handleSavePieceName}
-              >
-                <Text style={styles.modalBtnText}>OK</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.modalBtn, { backgroundColor: colors.textSecondary }]}
-                onPress={() => setEditingPairIdx(null)}
-              >
-                <Text style={styles.modalBtnText}>CANCEL</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+      <PieceNameModal
+        visible={pieceEdit !== null}
+        initialValue={pieceEdit?.initialValue ?? ''}
+        onSave={handleSavePieceName}
+        onCancel={() => setPieceEdit(null)}
+      />
     </View>
   );
 }
@@ -407,17 +291,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
   status: { fontSize: 18, fontWeight: '600', letterSpacing: 2, marginBottom: 8 },
   timer: { fontSize: 56, fontWeight: '200', fontVariant: ['tabular-nums'], marginBottom: 16 },
-  meterContainer: {
-    width: '80%',
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 1,
-    overflow: 'hidden',
-    marginBottom: 16,
-    position: 'relative',
-  },
-  meterFill: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 5 },
-  thresholdLine: { position: 'absolute', top: 0, bottom: 0, width: 2 },
+  meter: { width: '80%', height: 12, borderRadius: 6, marginBottom: 16 },
   statsRow: { flexDirection: 'row', gap: 24, marginBottom: 12 },
   statText: { fontSize: 16, fontWeight: '500', fontVariant: ['tabular-nums'] },
   pairLabel: { fontSize: 16, fontVariant: ['tabular-nums'], textAlign: 'center' },
@@ -442,18 +316,6 @@ const styles = StyleSheet.create({
     fontSize: 16,
     textAlignVertical: 'top',
   },
-  pieceInputRow: { position: 'relative', justifyContent: 'center' },
-  pieceInputField: { marginTop: 0, minHeight: 44, paddingRight: 44, textAlignVertical: 'center' },
-  pieceClearBtn: { position: 'absolute', right: 10, alignSelf: 'center' },
-  pieceClearCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: '#9e9e9e',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pieceClearX: { color: '#fff', fontSize: 12, fontWeight: '700', lineHeight: 14 },
   modalButtons: { flexDirection: 'row', gap: 12, marginTop: 20, justifyContent: 'center' },
   modalBtn: { paddingHorizontal: 28, paddingVertical: 14, borderRadius: 8 },
   modalBtnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
@@ -469,9 +331,4 @@ const styles = StyleSheet.create({
   },
   pieceRowTime: { fontSize: 15, fontVariant: ['tabular-nums'] },
   pieceRowName: { fontSize: 15, flex: 1 },
-  piecePickerItem: {
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
 });
