@@ -29,23 +29,20 @@ describe('sessionFromSnapshot', () => {
     expect(snapshot.sections).toHaveLength(1);
   });
 
-  it.each([
-    ['playing', { playDuration: 13, restDuration: 2 }],
-    ['resting', { playDuration: 10, restDuration: 5 }],
-    ['waiting', { playDuration: 10, restDuration: 2 }],
-  ])('recovers legacy intervals with status %s', (status, totals) => {
-    const recovered = sessionFromSnapshot({
+  it('rejects legacy interval snapshots', () => {
+    expect(() => sessionFromSnapshot({
       sessionStartISO,
       intervals: [{ type: 'play', duration: 10 }, { type: 'rest', duration: 2 }],
       elapsedAtSnapshot: 15,
       currentIntervalStart: 12,
-      status,
-    });
-    expect(recovered?.sections).toEqual([{ pieceName: 'Transition', ...totals }]);
+      status: 'playing',
+    })).toThrow('Unsupported or invalid session snapshot');
   });
 
   it('does not recover snapshots without any play time', () => {
-    expect(sessionFromSnapshot({ snapshotVersion: SNAPSHOT_VERSION, sessionStartISO, currentSectionRest: 5 })).toBeNull();
-    expect(sessionFromSnapshot({ sessionStartISO, status: 'resting', elapsedAtSnapshot: 3 })).toBeNull();
+    expect(sessionFromSnapshot({
+      snapshotVersion: SNAPSHOT_VERSION, sessionStartISO, sections: [], currentSectionPlay: 0, currentSectionRest: 5,
+      currentPieceName: '',
+    })).toBeNull();
   });
 });

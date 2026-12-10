@@ -7,7 +7,6 @@ import {
   normalizeSessionRecord,
   rebuildPieceNamesFromSessions,
   recomputeCumulativeStatsFromSessions,
-  sectionsFromLegacyIntervals,
 } from '../sessionNormalization';
 
 describe('session normalization', () => {
@@ -19,20 +18,6 @@ describe('session normalization', () => {
     ['  My   Piece  ', 'My Piece'],
   ])('normalizes piece name %p', (name, expected) => {
     expect(normalizePieceName(name)).toBe(expected);
-  });
-
-  it('converts legacy intervals using sorted boundaries and the first play name', () => {
-    const intervals = [
-      { type: 'play', duration: 10.4, pieceName: 'First' },
-      { type: 'rest', duration: 2.5 },
-      { type: 'play', duration: 4.6, pieceName: 'Second' },
-      { type: 'other', duration: 1.2 },
-    ];
-    expect(sectionsFromLegacyIntervals(intervals, [4, 2])).toEqual([
-      { pieceName: 'First', playDuration: 10, restDuration: 3 },
-      { pieceName: 'Second', playDuration: 5, restDuration: 1 },
-    ]);
-    expect(sectionsFromLegacyIntervals()).toEqual([]);
   });
 
   it('normalizes sections and derives totals instead of trusting stored totals', () => {

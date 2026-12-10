@@ -26,35 +26,14 @@ export function makeSection(pieceName: string | undefined, playDuration: number,
   };
 }
 
-/**
- * Convert legacy `intervals[]` + `pairBoundaries[]` data into sections.
- * Each boundary is the index of the first interval of a section; any interval
- * that is not a 'play' interval counts as rest.
- */
-export function sectionsFromLegacyIntervals(intervals: any[] = [], pairBoundaries: number[] = []): Section[] {
-  const bounds = [...pairBoundaries].sort((a, b) => a - b);
-  if (bounds[0] !== 0) bounds.unshift(0);
-
-  const sections: Section[] = [];
-  for (let i = 0; i < bounds.length; i++) {
-    const start = bounds[i];
-    const end = i + 1 < bounds.length ? bounds[i + 1] : intervals.length;
-    if (start >= intervals.length) break;
-
-    let playDuration = 0;
-    let restDuration = 0;
-    let pieceName: string | undefined;
-    for (const interval of intervals.slice(start, end)) {
-      if (interval.type === 'play') {
-        playDuration += interval.duration;
-        if (!pieceName && interval.pieceName) pieceName = interval.pieceName;
-      } else {
-        restDuration += interval.duration;
-      }
-    }
-    sections.push(makeSection(pieceName, Math.round(playDuration), Math.round(restDuration)));
-  }
-  return sections;
+export function isValidSection(value: unknown): value is Section {
+  if (value === null || typeof value !== 'object') return false;
+  const section = value as Partial<Section>;
+  return (
+    (section.pieceName === undefined || typeof section.pieceName === 'string') &&
+    typeof section.playDuration === 'number' && Number.isFinite(section.playDuration) &&
+    typeof section.restDuration === 'number' && Number.isFinite(section.restDuration)
+  );
 }
 
 function toWholeSeconds(value: unknown): number {
