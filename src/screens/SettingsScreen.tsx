@@ -103,6 +103,7 @@ async function importBackup(onRestored: () => Promise<void>) {
                 data.sessions,
                 Array.isArray(data.pieceNames) ? data.pieceNames : [],
                 data.cumulativeStats ?? undefined,
+                data.deletedPieceNames ?? [],
               );
             } catch (e) {
               console.error('Restore from file failed:', e);
