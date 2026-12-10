@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createSessionRecord, emptyStats } from '../sessionNormalization';
 import {
+  addPieceName,
   backupSessions,
   completePendingWrites,
   createBackup,
@@ -8,6 +9,7 @@ import {
   getPieceNames,
   getSessions,
   getSessionsBackup,
+  removePieceName,
   replaceAllData,
   restoreSessionsFromBackup,
   saveSessionRecord,
@@ -85,6 +87,32 @@ describe('session storage', () => {
 });
 
 describe('backup and restore', () => {
+  it('does not restore deleted names from an older file backup or session history', async () => {
+    await saveSessionRecord(session('one'));
+    await addPieceName('Other');
+    const backup = await createBackup();
+    await removePieceName('Schantl 01');
+
+    await replaceAllData(backup.sessions, backup.pieceNames, backup.cumulativeStats);
+    expect(await getPieceNames()).toEqual(['Other']);
+    expect((await getSessions())[0].sections[0].pieceName).toBe('Schantl 01');
+
+    await backupSessions();
+    await restoreSessionsFromBackup((await getSessionsBackup())!);
+    await saveSessionRecord(session('one'));
+    expect(await getPieceNames()).toEqual(['Other']);
+  });
+
+  it('allows a deleted name to be deliberately added again', async () => {
+    await addPieceName('schantl 1');
+    const backup = await createBackup();
+    await removePieceName('Schantl 01');
+    await addPieceName('schantl 1');
+
+    await replaceAllData(backup.sessions, backup.pieceNames, backup.cumulativeStats);
+    expect(await getPieceNames()).toEqual(['Schantl 01']);
+  });
+
   it('copies and restores the raw sessions backup', async () => {
     await backupSessions();
     expect(await getSessionsBackup()).toBeNull();

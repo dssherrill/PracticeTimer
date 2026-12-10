@@ -15,6 +15,7 @@ export const SNAPSHOT_KEY = '@PracticeTimer:sessionSnapshot';
 const SESSIONS_KEY = '@PracticeTimer:sessions';
 const STATS_KEY = '@PracticeTimer:cumulativeStats';
 const PIECE_NAMES_KEY = '@PracticeTimer:pieceNames';
+const DELETED_PIECE_NAMES_KEY = '@PracticeTimer:deletedPieceNames';
 const SESSIONS_BACKUP_KEY = '@PracticeTimer:sessionsBackup';
 const PENDING_WRITES_KEY = '@PracticeTimer:pendingWrites';
 
@@ -87,8 +88,7 @@ export async function getSessions(): Promise<SessionRecord[]> {
  * Statistics are a running baseline independent of the retained history, so they are only
  * ever incremented here. A session's durations never change after it is created, so
  * re-saving an existing id (renamed sections, notes, a retried recovery) leaves them alone.
- * Only this session's names are added, so names the user deleted from the saved list are
- * not resurrected from historical sessions.
+ * Only this session's names are added, excluding names the user deleted from the saved list.
  * Throws if the stored sessions or stats cannot be parsed, leaving them untouched.
  */
 export async function saveSessionRecord(session: SessionRecord): Promise<void> {
@@ -109,7 +109,9 @@ export async function saveSessionRecord(session: SessionRecord): Promise<void> {
     sessions[idx] = normalized;
   }
 
-  const names = rebuildPieceNamesFromSessions([normalized], await getPieceNames());
+  const deletedNames = await getDeletedPieceNames();
+  const names = rebuildPieceNamesFromSessions([normalized], await getPieceNames())
+    .filter((name) => !deletedNames.includes(name));
   const pairs: KeyValuePair[] = [
     [SESSIONS_KEY, JSON.stringify(sessions)],
     [PIECE_NAMES_KEY, JSON.stringify(names)],
@@ -201,7 +203,7 @@ function isStringArray(value: unknown): value is string[] {
 /**
  * Replace all sessions, stats and piece names with the given data.
  * The saved piece names are normalized and deduplicated but not merged with names found in
- * the sessions. `cumulativeStats` is restored as given (it is independent of the sessions);
+ * the sessions or names deleted locally. `cumulativeStats` is restored as given (it is independent of the sessions);
  * only a backup that carries none gets stats computed from its sessions. Everything is
  * validated and prepared before the first write, and written with `commitWrites`, so invalid
  * input or an interrupted write can't leave storage half-replaced.
@@ -222,9 +224,10 @@ export async function replaceAllData(
   }
   const sessions = rawSessions.map(normalizeSessionRecord);
   const stats = cumulativeStats ?? recomputeCumulativeStatsFromSessions(sessions);
-  const names = rebuildPieceNamesFromSessions([], pieceNames);
-
   await completePendingWrites();
+  const deletedNames = await getDeletedPieceNames();
+  const names = rebuildPieceNamesFromSessions([], pieceNames)
+    .filter((name) => !deletedNames.includes(name));
   await commitWrites([
     [SESSIONS_KEY, JSON.stringify(sessions)],
     [STATS_KEY, JSON.stringify(stats)],
@@ -245,8 +248,8 @@ export async function resetCumulativeStats(): Promise<void> {
 
 // ── Piece Names ─────────────────────────────────────────────
 
-export async function getPieceNames(): Promise<string[]> {
-  const json = await AsyncStorage.getItem(PIECE_NAMES_KEY);
+async function getNameList(key: string): Promise<string[]> {
+  const json = await AsyncStorage.getItem(key);
   if (!json) return [];
   try {
     const parsed: unknown = JSON.parse(json);
@@ -257,17 +260,38 @@ export async function getPieceNames(): Promise<string[]> {
   }
 }
 
+export async function getPieceNames(): Promise<string[]> {
+  return getNameList(PIECE_NAMES_KEY);
+}
+
+async function getDeletedPieceNames(): Promise<string[]> {
+  return getNameList(DELETED_PIECE_NAMES_KEY);
+}
+
 export async function addPieceName(name: string): Promise<void> {
   const normalized = normalizePieceName(name);
+  if (!normalized) return;
+  await completePendingWrites();
   const names = await getPieceNames();
   const rebuilt = rebuildPieceNamesFromSessions([], [...names, normalized]);
-  if (rebuilt.length !== names.length || rebuilt.some((n, i) => names[i] !== n)) {
-    await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(rebuilt));
+  const deletedNames = await getDeletedPieceNames();
+  const remainingDeletedNames = deletedNames.filter((n) => n !== normalized);
+  if (rebuilt.length !== names.length || rebuilt.some((n, i) => names[i] !== n) ||
+      remainingDeletedNames.length !== deletedNames.length) {
+    await commitWrites([
+      [PIECE_NAMES_KEY, JSON.stringify(rebuilt)],
+      [DELETED_PIECE_NAMES_KEY, JSON.stringify(remainingDeletedNames)],
+    ]);
   }
 }
 
 export async function removePieceName(name: string): Promise<void> {
+  await completePendingWrites();
   const names = await getPieceNames();
   const filtered = names.filter((n) => n !== name);
-  await AsyncStorage.setItem(PIECE_NAMES_KEY, JSON.stringify(filtered));
+  const deletedNames = rebuildPieceNamesFromSessions([], [...await getDeletedPieceNames(), name]);
+  await commitWrites([
+    [PIECE_NAMES_KEY, JSON.stringify(filtered)],
+    [DELETED_PIECE_NAMES_KEY, JSON.stringify(deletedNames)],
+  ]);
 }
