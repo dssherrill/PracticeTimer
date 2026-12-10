@@ -5,14 +5,18 @@ import {
   backupSessions,
   completePendingWrites,
   createBackup,
+  deleteAllSessions,
+  deleteSession,
   getCumulativeStats,
   getPieceNames,
   getSessions,
   getSessionsBackup,
   removePieceName,
   replaceAllData,
+  resetCumulativeStats,
   restoreSessionsFromBackup,
   saveSessionRecord,
+  updateSession,
 } from '../storage';
 
 jest.mock('@react-native-async-storage/async-storage', () =>
@@ -224,5 +228,64 @@ describe('pending writes', () => {
     await replaceAllData([session('one')], ['Schantl 01', 'Other']);
     expect(await getPieceNames()).toEqual(['Other']);
     expect(await AsyncStorage.getItem(PENDING)).toBeNull();
+  });
+
+  it('replays a pending session before editing it and adding its new name', async () => {
+    const original = session('one');
+    const edited = session('one', 'Other');
+    await AsyncStorage.setItem(PENDING, JSON.stringify([[SESSIONS, JSON.stringify([original])]]));
+
+    await updateSession(edited);
+    await addPieceName('Other');
+
+    expect(await getSessions()).toEqual([edited]);
+    expect(await getPieceNames()).toEqual(['Other']);
+    expect(await AsyncStorage.getItem(PENDING)).toBeNull();
+  });
+
+  it.each([
+    ['delete one', async () => deleteSession('one'), []],
+    ['delete all', deleteAllSessions, []],
+    ['restore', async () => restoreSessionsFromBackup(JSON.stringify([session('restored')])), [session('restored')]],
+  ])('replays pending sessions before %s', async (_label, mutate, expected) => {
+    await AsyncStorage.setItem(PENDING, JSON.stringify([[SESSIONS, JSON.stringify([session('one')])]]));
+    await mutate();
+    await completePendingWrites();
+    expect(await getSessions()).toEqual(expected);
+    expect(await AsyncStorage.getItem(PENDING)).toBeNull();
+  });
+
+  it('backs up recovered sessions and resets recovered statistics', async () => {
+    const stats = { ...emptyStats(), sessionCount: 1 };
+    await AsyncStorage.setItem(PENDING, JSON.stringify([
+      [SESSIONS, JSON.stringify([session('one')])],
+      [STATS, JSON.stringify(stats)],
+    ]));
+    await backupSessions();
+    expect(await getSessionsBackup()).toBe(JSON.stringify([session('one')]));
+
+    await AsyncStorage.setItem(PENDING, JSON.stringify([[STATS, JSON.stringify(stats)]]));
+    await resetCumulativeStats();
+    await completePendingWrites();
+    expect(await getCumulativeStats()).toEqual(emptyStats());
+  });
+
+  it('serializes session and stats mutators with a session save', async () => {
+    await Promise.all([saveSessionRecord(session('one')), updateSession(session('one', 'Other'))]);
+    expect(await getSessions()).toEqual([session('one', 'Other')]);
+    await Promise.all([saveSessionRecord(session('two')), deleteSession('one'), resetCumulativeStats()]);
+    expect(await getSessions()).toEqual([session('two')]);
+    expect(await getCumulativeStats()).toEqual(emptyStats());
+  });
+
+  it('does not mutate sessions when pending-write replay fails', async () => {
+    const journal = JSON.stringify([[SESSIONS, JSON.stringify([session('one')])]]);
+    await AsyncStorage.setItem(PENDING, journal);
+    jest.mocked(AsyncStorage.multiSet).mockRejectedValueOnce(new Error('interrupted'));
+    await expect(deleteAllSessions()).rejects.toThrow('interrupted');
+    expect(await AsyncStorage.getItem(SESSIONS)).toBeNull();
+    expect(await AsyncStorage.getItem(PENDING)).toBe(journal);
+    await completePendingWrites();
+    expect(await getSessions()).toEqual([session('one')]);
   });
 });

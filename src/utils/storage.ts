@@ -138,8 +138,11 @@ export async function saveSessionRecord(session: SessionRecord): Promise<void> {
 
 /** Copy the stored sessions to the backup slot (no-op when there are none). */
 export async function backupSessions(): Promise<void> {
-  const json = await AsyncStorage.getItem(SESSIONS_KEY);
-  if (json) await AsyncStorage.setItem(SESSIONS_BACKUP_KEY, json);
+  return withStorageLock(async () => {
+    await replayPendingWrites();
+    const json = await AsyncStorage.getItem(SESSIONS_KEY);
+    if (json) await AsyncStorage.setItem(SESSIONS_BACKUP_KEY, json);
+  });
 }
 
 export async function getSessionsBackup(): Promise<string | null> {
@@ -150,26 +153,38 @@ export async function restoreSessionsFromBackup(backupJson: string): Promise<voi
   const sessions: unknown = JSON.parse(backupJson);
   if (!Array.isArray(sessions)) throw new Error('Backup sessions data is not an array.');
   normalizeStoredSessions(sessions);
-  await AsyncStorage.setItem(SESSIONS_KEY, backupJson);
+  return withStorageLock(async () => {
+    await replayPendingWrites();
+    await AsyncStorage.setItem(SESSIONS_KEY, backupJson);
+  });
 }
 
 export async function deleteSession(id: string): Promise<void> {
-  const sessions = await getSessions();
-  const filtered = sessions.filter((s) => s.id !== id);
-  await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(filtered));
+  return withStorageLock(async () => {
+    await replayPendingWrites();
+    const sessions = await getSessions();
+    const filtered = sessions.filter((s) => s.id !== id);
+    await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(filtered));
+  });
 }
 
 export async function deleteAllSessions(): Promise<void> {
-  await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify([]));
+  return withStorageLock(async () => {
+    await replayPendingWrites();
+    await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify([]));
+  });
 }
 
 export async function updateSession(updated: SessionRecord): Promise<void> {
-  const sessions = await getSessions();
-  const idx = sessions.findIndex((s) => s.id === updated.id);
-  if (idx >= 0) {
-    sessions[idx] = updated;
-    await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
-  }
+  return withStorageLock(async () => {
+    await replayPendingWrites();
+    const sessions = await getSessions();
+    const idx = sessions.findIndex((s) => s.id === updated.id);
+    if (idx >= 0) {
+      sessions[idx] = updated;
+      await AsyncStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
+    }
+  });
 }
 
 // ── Backup file ─────────────────────────────────────────────
@@ -268,7 +283,10 @@ export async function getCumulativeStats(): Promise<CumulativeStats> {
 }
 
 export async function resetCumulativeStats(): Promise<void> {
-  await AsyncStorage.setItem(STATS_KEY, JSON.stringify(emptyStats()));
+  return withStorageLock(async () => {
+    await replayPendingWrites();
+    await AsyncStorage.setItem(STATS_KEY, JSON.stringify(emptyStats()));
+  });
 }
 
 // ── Piece Names ─────────────────────────────────────────────
